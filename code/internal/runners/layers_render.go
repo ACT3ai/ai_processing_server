@@ -79,6 +79,8 @@ type layersTask struct {
 	Assets          []LayersAsset   `json:"assets"`
 	HTMLLayers      *int            `json:"htmlLayers"`
 	Expect          json.RawMessage `json:"expect"`
+	// Step is mode html's html_render step id (join spec §7.2 stage 3.2: one HTML clip per task).
+	Step string `json:"step"`
 }
 
 type layersParams struct {
@@ -102,9 +104,22 @@ const (
 	// ModeVerify is the output check (motion.mdx §74): act3-motion-verify check, input `video` (+ optional `reference`),
 	// params.expect → verify.json (output "verify"). A FAIL is a finished task whose JSON says FAIL, never a retry.
 	ModeVerify = "verify"
+	// ModeHTML renders ONE html_render step of the plan into the render cache (act3-motion-video html --step ID): the
+	// staged stage 3.2 of the join spec §7 (one task per HTML clip, in parallel). Its frames stay in this server's
+	// cache, keyed by their render hash, so the picture task that follows on the same server (affinity, §8.3) finds
+	// them; the output is the command's JSON summary (output "html", html.json).
+	ModeHTML = "html"
 )
 
-var layersModes = []string{ModeShot, ModePicture, ModeAudio, ModeJoin, ModeVerify}
+var layersModes = []string{ModeShot, ModePicture, ModeAudio, ModeJoin, ModeVerify, ModeHTML}
+
+// LayersRunnerVersion is bumped when the runner's modes or contract change. Every layers summary carries
+// `runner: {modes, version}`, which production reads to decide whether this server can take one task per stage
+// (appsrv tracks-stages.logic.ts dispatchModeFor).
+const LayersRunnerVersion = 2
+
+// LayersModes is every mode this runner accepts (a copy).
+func LayersModes() []string { return slices.Clone(layersModes) }
 
 // layersJob is the job's params, resolved.
 type layersJob struct {
@@ -118,6 +133,8 @@ type layersJob struct {
 	DurationSeconds float64
 	// Expect is mode verify's params.expect (a JSON object, motion.mdx §74.2); nil = no expectation.
 	Expect map[string]any
+	// Step is mode html's step id.
+	Step string
 }
 
 var assetIDRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
@@ -153,6 +170,9 @@ func parseLayersParams(job *jobs.Job) (layersJob, error) {
 		}
 		if rt.ShotID == "" {
 			rt.ShotID = t.ShotID
+		}
+		if rt.Step == "" {
+			rt.Step = t.Step
 		}
 		if len(rt.Expect) == 0 {
 			rt.Expect = t.Expect
@@ -242,13 +262,23 @@ func parseLayersParams(job *jobs.Job) (layersJob, error) {
 	if mode == ModePicture && !planHasStep(plan, "combine") {
 		return layersJob{}, jobs.Errf(jobs.KindInvalidInput, "mode picture needs a combine step in the plan")
 	}
+	if mode == ModeHTML {
+		if t.Step == "" || !assetIDRe.MatchString(t.Step) {
+			return layersJob{}, jobs.Errf(jobs.KindInvalidInput, "mode html needs params.step, the id of one html_render step")
+		}
+		if !planHasStepID(plan, "html_render", t.Step) {
+			return layersJob{}, jobs.Errf(jobs.KindInvalidInput, "mode html: the plan has no html_render step %q", t.Step)
+		}
+	}
 	if codec := planCodec(plan); codec == "png" {
 		return layersJob{}, jobs.Errf(jobs.KindInvalidInput, "output.codec png (a folder of frames) cannot be sent back as one output: use h264 or prores4444")
 	}
-	lj := layersJob{Mode: mode, Join: jo, RenderID: t.RenderID, ShotID: t.ShotID, Plan: plan, Assets: t.Assets, DurationSeconds: t.DurationSeconds}
+	lj := layersJob{Mode: mode, Join: jo, RenderID: t.RenderID, ShotID: t.ShotID, Plan: plan, Assets: t.Assets, DurationSeconds: t.DurationSeconds, Step: t.Step}
 	switch {
 	case mode == ModeAudio:
 		lj.HTMLLayers = 0 // the audio job never starts Chromium
+	case mode == ModeHTML:
+		lj.HTMLLayers = 1 // exactly one HTML clip
 	case t.HTMLLayers != nil:
 		lj.HTMLLayers = max(*t.HTMLLayers, 0)
 	default:
@@ -270,6 +300,17 @@ func firstRaw(rs ...json.RawMessage) json.RawMessage {
 }
 
 var bitrateRe = regexp.MustCompile(`^[1-9][0-9]{1,3}k$`)
+
+// planHasStepID: a step of this kind with this id.
+func planHasStepID(plan map[string]any, kind, id string) bool {
+	steps, _ := plan["steps"].([]any)
+	for _, st := range steps {
+		if m, ok := st.(map[string]any); ok && m["kind"] == kind && m["id"] == id {
+			return true
+		}
+	}
+	return false
+}
 
 func planHasStep(plan map[string]any, kind string) bool {
 	steps, _ := plan["steps"].([]any)
@@ -297,6 +338,8 @@ func layersOutput(lj layersJob) (name, file, contentType string) {
 		return "audio", "audio.wav", "audio/wav"
 	case ModeVerify:
 		return "verify", "verify.json", "application/json"
+	case ModeHTML:
+		return "html", "html.json", "application/json"
 	case ModePicture:
 		if planCodec(lj.Plan) == "prores4444" {
 			return "video", "picture.mov", "video/quicktime"
@@ -696,6 +739,8 @@ func layersEnginesFor(mode string) []string {
 		return []string{"act3_motion_join", "ffmpeg", "ffprobe"}
 	case ModeVerify:
 		return []string{"act3_motion_verify", "ffmpeg", "ffprobe"}
+	case ModeHTML:
+		return []string{"act3_motion_video", "ffmpeg", "ffprobe", "node"}
 	default:
 		return []string{"act3_motion_video", "act3_motion_audio", "ffmpeg", "ffprobe", "node"}
 	}
@@ -832,7 +877,7 @@ func freezeLayersTools(env Env, jobDir, cache, mode string) (LayersBins, []strin
 		from = filepath.Dir(src)
 	}
 	notes = append(notes, "binaries frozen from "+from)
-	if mode != ModeShot && mode != ModePicture {
+	if mode != ModeShot && mode != ModePicture && mode != ModeHTML {
 		return b, notes, nil
 	}
 	if b.Chrome != "" && !strings.Contains(b.Chrome, "headless") {
@@ -861,6 +906,18 @@ func freezeLayersTools(env Env, jobDir, cache, mode string) (LayersBins, []strin
 		notes = append(notes, "hardware profile "+p)
 	}
 	return b, notes, nil
+}
+
+// LayersHTMLCommand is act3-motion-video's argument list for mode html: one html_render step into the cache.
+func LayersHTMLCommand(b LayersBins, jobDir, cacheDir, step string) []string {
+	args := []string{"html", "--plan", filepath.Join(jobDir, "plan.json"), "--step", step, "--cache", cacheDir}
+	for _, kv := range [][2]string{{"--profile", b.Profile}, {"--ffmpeg", b.FFmpeg}, {"--ffprobe", b.FFprobe}, {"--node", b.Node},
+		{"--chrome", b.Chrome}, {"--templates", b.Templates}, {"--runner", b.Runner}} {
+		if kv[1] != "" {
+			args = append(args, kv[0], kv[1])
+		}
+	}
+	return args
 }
 
 // LayersAudioCommand is act3-motion-audio's argument list for mode audio.
@@ -1014,6 +1071,8 @@ func (LayersRender) Run(ctx context.Context, job *jobs.Job, env Env, rep Reporte
 		rep.Log(fmt.Sprintf("layers_render: %d assets", len(paths)))
 		if lj.Mode == ModeAudio {
 			prog, args = []string{bins.Audio}, LayersAudioCommand(bins, jobDir, outPath)
+		} else if lj.Mode == ModeHTML {
+			prog, args = []string{bins.Video}, LayersHTMLCommand(bins, jobDir, cache, lj.Step)
 		} else {
 			args = LayersCommand(bins, jobDir, outPath, cache)
 			if lj.Mode == ModePicture {
@@ -1089,8 +1148,23 @@ func (LayersRender) Run(ctx context.Context, job *jobs.Job, env Env, rep Reporte
 	} else if ok, has := summary["ok"].(bool); summary == nil || (has && !ok) || (!has && lj.Mode != ModeAudio) {
 		return nil, layersFailure(fmt.Errorf("%s exited 0 without an ok summary", tool), summary, tail, job.ID, tool)
 	}
+	if lj.Mode == ModeHTML {
+		// the frames are in the cache; the output is the command's own summary (dir, white dir, chroma key, timings)
+		b, err := json.MarshalIndent(summary, "", "  ")
+		if err != nil {
+			return nil, jobs.Wrap(jobs.KindInternal, err, "encode html.json")
+		}
+		if err := os.WriteFile(outPath, b, 0o600); err != nil {
+			return nil, jobs.Wrap(jobs.KindInfra, err, "write html.json")
+		}
+	}
 	if !fileAtLeast(outPath, 1) {
 		return nil, jobs.Errf(jobs.KindInternal, "%s reported ok but wrote no %s", tool, outPath)
+	}
+	// what this runner can do, on every summary (join spec §7, staged dispatch): production reads it from the stored
+	// summary of the server's last render (appsrv tracks-stages.service.ts serverModes)
+	if summary != nil {
+		summary["runner"] = map[string]any{"modes": LayersModes(), "version": LayersRunnerVersion}
 	}
 	meta := map[string]any{"runtime_ms": runtimeMS, "html_layers": lj.HTMLLayers, "duration_s": lj.DurationSeconds, "mode": lj.Mode}
 	rep.Progress(1, fmt.Sprintf("%s: %.1f s of output in %.1f s", lj.Mode, lj.DurationSeconds, float64(runtimeMS)/1000))
