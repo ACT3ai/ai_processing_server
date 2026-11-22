@@ -103,3 +103,22 @@ echo '{"ok":true,"frames":60}'
 		t.Fatalf("summary %v", sum)
 	}
 }
+
+func TestNamedInput(t *testing.T) {
+	in := map[string]string{"picture_3": "/w/p.mp4", "audio": "/w/a.wav", "video_1": "/w/v1.mp4", "video_2": "/w/v2.mp4", "picturex": "/w/x"}
+	if got := NamedInput(in, "picture"); got != "/w/p.mp4" {
+		t.Fatalf("picture_3 is the picture: got %q", got)
+	}
+	if got := NamedInput(in, "audio"); got != "/w/a.wav" {
+		t.Fatalf("the exact name wins: got %q", got)
+	}
+	if got := NamedInput(in, "video"); got != "" {
+		t.Fatalf("two video_N inputs are ambiguous: got %q", got)
+	}
+	if got := NamedInput(in, "reference"); got != "" {
+		t.Fatalf("no reference: got %q", got)
+	}
+	if LayersRunnerVersion < 3 {
+		t.Fatalf("runner version %d: named inputs by <name>_<index> are version 3", LayersRunnerVersion)
+	}
+}
