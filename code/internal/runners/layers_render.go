@@ -116,7 +116,9 @@ var layersModes = []string{ModeShot, ModePicture, ModeAudio, ModeJoin, ModeVerif
 // LayersRunnerVersion is bumped when the runner's modes or contract change. Every layers summary carries
 // `runner: {modes, version}`, which production reads to decide whether this server can take one task per stage
 // (appsrv tracks-stages.logic.ts dispatchModeFor).
-const LayersRunnerVersion = 2
+// 3 (2026-11-21): a join / verify task's named inputs are also found as `<name>_<index>` (NamedInput), the name a
+// render server's executor gives an input that does not carry its own.
+const LayersRunnerVersion = 3
 
 // LayersModes is every mode this runner accepts (a copy).
 func LayersModes() []string { return slices.Clone(layersModes) }
@@ -288,6 +290,27 @@ func parseLayersParams(job *jobs.Job) (layersJob, error) {
 		lj.DurationSeconds = planSeconds(plan)
 	}
 	return lj, nil
+}
+
+// NamedInput is the staged input `name` (picture, audio, video, reference: join spec §7.2): the input of exactly that
+// name, else the one input named `<name>_<index>` (a render server's executor names an input by its role and index
+// when the manifest gives it no name of its own). "" when there is none, or more than one such input (ambiguous).
+func NamedInput(inputs map[string]string, name string) string {
+	if p := inputs[name]; p != "" {
+		return p
+	}
+	found := ""
+	for k, p := range inputs {
+		rest, ok := strings.CutPrefix(k, name+"_")
+		if !ok || rest == "" || strings.Trim(rest, "0123456789") != "" || p == "" {
+			continue
+		}
+		if found != "" {
+			return ""
+		}
+		found = p
+	}
+	return found
 }
 
 func firstRaw(rs ...json.RawMessage) json.RawMessage {
@@ -769,20 +792,20 @@ func (LayersRender) Check(_ context.Context, job *jobs.Job, env Env) error {
 		return err
 	}
 	if lj.Mode == ModeJoin {
-		names := map[string]bool{}
+		names := map[string]string{}
 		for _, in := range job.Payload.Inputs {
-			names[in.Name] = true
+			names[in.Name] = "x"
 		}
-		if !names["picture"] {
+		if NamedInput(names, "picture") == "" {
 			return jobs.Errf(jobs.KindInvalidInput, "mode join needs an input named picture (and usually one named audio)")
 		}
 	}
 	if lj.Mode == ModeVerify {
-		names := map[string]bool{}
+		names := map[string]string{}
 		for _, in := range job.Payload.Inputs {
-			names[in.Name] = true
+			names[in.Name] = "x"
 		}
-		if !names["video"] {
+		if NamedInput(names, "video") == "" {
 			return jobs.Errf(jobs.KindInvalidInput, "mode verify needs an input named video (and optionally one named reference)")
 		}
 	}
@@ -1028,13 +1051,13 @@ func (LayersRender) Run(ctx context.Context, job *jobs.Job, env Env, rep Reporte
 	var prog, args []string
 	switch lj.Mode {
 	case ModeJoin:
-		picture, audio := env.Inputs["picture"], env.Inputs["audio"]
+		picture, audio := NamedInput(env.Inputs, "picture"), NamedInput(env.Inputs, "audio")
 		if picture == "" {
 			return nil, jobs.Errf(jobs.KindInvalidInput, "mode join needs an input named picture")
 		}
 		prog, args = []string{bins.Join}, LayersJoinCommand(bins, picture, audio, outPath, lj.Join)
 	case ModeVerify:
-		video := env.Inputs["video"]
+		video := NamedInput(env.Inputs, "video")
 		if video == "" {
 			return nil, jobs.Errf(jobs.KindInvalidInput, "mode verify needs an input named video")
 		}
@@ -1049,7 +1072,7 @@ func (LayersRender) Run(ctx context.Context, job *jobs.Job, env Env, rep Reporte
 				return nil, jobs.Wrap(jobs.KindInfra, err, "write expect.json")
 			}
 		}
-		prog, args = []string{bins.Verify}, LayersVerifyCommand(bins, video, env.Inputs["reference"], expectPath, outPath)
+		prog, args = []string{bins.Verify}, LayersVerifyCommand(bins, video, NamedInput(env.Inputs, "reference"), expectPath, outPath)
 	default:
 		paths, err := PlaceLayersAssets(lj.Assets, env.Inputs, filepath.Join(jobDir, "assets"))
 		if err != nil {
