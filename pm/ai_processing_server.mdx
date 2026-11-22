@@ -575,6 +575,7 @@ Server page can answer "why does B5090 not offer Blender?" without reading a log
 | `wtc.transcription` | WTC | `whisper` | Apple or NVIDIA, CPU fallback | video and audio to text (same runner as `act3.transcription`) |
 | `act3.transcription` | ACT3 | `whisper` | CPU, CUDA optional; BMS + BPC opt in, off on B5090 / BMTR / Nepal | dialogue clip → words with timestamps for script-line alignment (§8.1.1) |
 | `act3.layers_render` | ACT3 | `layers_render` | CPU (Apple or NVIDIA optional); BMS only | AI Video Layers shot render: act3-motion-video + act3-motion-audio (§8.1.2) |
+| `act3.avif_backfill` | ACT3 | `avif_backfill` | CPU only (`gpu: none`); BPC + BMS, never B5090 | AVIF back-fill of old generated images: act3-avif-backfill (§8.1.3) |
 | `wtc.ai_description` | WTC | `python` / vendor | GPU or vendor API | visual descriptions of images and video |
 | `wtc.ocr` | WTC | `python` | CPU | text in images |
 | `wtc.transcode` | WTC | `ffmpeg` | CPU | H.264 + AAC + yuv420p for X compatibility, never AV1 for X |
@@ -675,6 +676,34 @@ When a job asks for an AI Video Layers shot render — implemented in:
 
 Service ids are `platform.name`, lower case, stable forever. A renamed service gets a new id and the old one is listed
 under `replaced_by` in its catalog file for one release.
+
+#### 8.1.3 `act3.avif_backfill` — AVIF back-fill of stored images (built 2026-11-22)
+
+ACT3 render type `avif_backfill` (job `IMAGE_AVIF_BACKFILL_ON_PREM`; ~/BGit/all/film/pm/subp/backend/video_image_formats.mdx
+§38; contract ~/T/vf2_M/avif_backfill_contract.md). The prod box is too loaded to back-fill AVIF renditions of old generated
+images, so appsrv sends batches of up to 20 to our render servers (BPC, BMS; never the B5090: `services_off` there).
+
+* Params: the manifest's `avifBatch` (schema `act3.avif_batch.v1`: `items[] {assetId, getUrl, putUrl, putContentType,
+  origBytes, setting {quality, chromaSubsampling, effort}, minSsimulacra2}`, presigned URLs, 6 h expiry), or the same
+  wrapped as `{avifBatch}` / `{renderTask}`. No inputs. 1-20 items, http(s) URLs, an assetId each, else `invalid_input`.
+* Runs the Rust render task (~/BGit/all/film/code/render_tasks/avif_backfill), copied into `<job>/bin/` first (a rebuild
+  or git pull never touches a running batch): `act3-avif-backfill run --batch <job>/batch.json --out
+  <out>/avif_batch.json --work <job>/scratch --threads <slot cores> --jobs <cores/2> --curl <curl>`. It GETs, decodes,
+  AVIF-encodes (rav1e), checks SSIMULACRA2 against the floor (steps quality up), and PUTs each item itself.
+* Progress: its stderr lines `progress n/N <assetId> ok|fail ...` → a rising fraction. One output `avif_batch`
+  (application/json, `act3.avif_batch_result.v1`); the job's `result` = `{schema, items, done, failed, runtime_ms, summary}`.
+* Errors: exit 2 (bad batch) → `invalid_input`; exit 3 (nothing could run: every item failed on the network) →
+  `transient`; binary or curl missing → `infra`. Failed ITEMS are not a failed job: appsrv reads them per item.
+* CPU only: `requires.gpu: none`, `resources_per_job {cpu_cores: 8, ram_gb: 4}`, `max_parallel_default: 1`. Not
+  reattachable (a batch takes seconds; a re-run is idempotent: same PUT keys). `default_enabled: false`; init turns it on
+  for BPC and BMS (`known_servers.yaml services_on`); an already-initialised server needs `ai_processing_server enable
+  act3.avif_backfill` once.
+
+When a job asks for AVIF renditions of a batch of stored images — implemented in:
+~/BGit/act3/ai_processing_server/code/internal/runners/avif_backfill.go · `AvifBackfill.Check`, `AvifBackfill.Run`,
+`AvifBatchFromParams`, `AvifBackfillCommand` (service ~/BGit/act3/ai_processing_server/data/services/act3.avif_backfill.yaml;
+engine probe ~/BGit/act3/ai_processing_server/code/internal/hardware/detect.go · `engineProbes` "act3_avif_backfill";
+tests `avif_backfill_test.go`, `TestAvifBackfillRunReal` runs the real binary against a local GET/PUT server).
 
 ### 8.2 A service catalog file
 

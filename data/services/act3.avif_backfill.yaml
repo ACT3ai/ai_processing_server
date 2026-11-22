@@ -1,0 +1,25 @@
+schema_version: 1
+id: act3.avif_backfill
+platform: act3
+title: "AVIF back-fill of stored generated images (act3-avif-backfill: GET, AVIF, SSIMULACRA2 check, PUT; CPU only)"
+# ACT3 render type `avif_backfill` (job IMAGE_AVIF_BACKFILL_ON_PREM; ~/BGit/all/film/pm/subp/backend/video_image_formats.mdx
+# §38; contract ~/T/vf2_M/avif_backfill_contract.md). Params = the manifest's avifBatch (act3.avif_batch.v1: up to 20 items,
+# presigned GET of the original + presigned PUT of <original>.avif); no inputs. One output `avif_batch` (application/json,
+# act3.avif_batch_result.v1). Runner: code/internal/runners/avif_backfill.go. Binary from ~/BGit/all/film/code/render_tasks
+# (`cargo build --release --workspace` → target/release/act3-avif-backfill), found by the engine probe act3_avif_backfill
+# ($ACT3_MOTION_BIN_DIR, else render_tasks/target/release in ~/BGit/all or ~/repos/all; this_server.yaml engines: overrides).
+# CPU-ONLY WORK (rav1e + SSIMULACRA2 on the cores, never a GPU): gpu: none, so it never takes a GPU slot.
+# WHERE IT RUNS (Bryan / agent M, 2026-11-22): BPC and BMS only (services_on there); never the B5090 (services_off), never
+# BMTR or the Nepal machines (default off). The ACT3 placement (task_types/avif_backfill.yaml) says the same.
+runner: avif_backfill
+default_enabled: false
+requires:
+  engines: { act3_avif_backfill: "" }
+  gpu: none
+# One batch = 20 images; the runner passes the slot's cores as the task's thread budget (half as items at once).
+# Measured on the M2 Ultra tower: 20 first frames (2752x1536) in 17 s on 8 threads, peak ~0.5 GB an item in flight.
+resources_per_job: { cpu_cores: 8, ram_gb: 4 }
+max_parallel_default: 1
+timeouts: { stage_inputs: 1m, run: 30m, upload: 5m }
+# production owns retries (a failed batch's rows go back to queued); a re-run is idempotent (same PUT keys)
+retry: { max_attempts: 1 }

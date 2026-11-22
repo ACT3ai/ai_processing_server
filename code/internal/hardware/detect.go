@@ -130,6 +130,10 @@ var engineProbes = []engineProbe{
 	// the output check (mode verify, motion.mdx §74); optional like the join
 	{name: "act3_motion_verify", binaries: []string{"act3-motion-verify"}, args: []string{"--version"}, optIn: true,
 		candidates: func() []string { return MotionBinCandidates("act3-motion-verify") }},
+	// act3.avif_backfill (runners/avif_backfill.go): the AVIF back-fill render task act3-avif-backfill, built beside the
+	// motion binaries (render_tasks/avif_backfill); runs `--version` only when act3.avif_backfill is enabled (opt-in)
+	{name: "act3_avif_backfill", binaries: []string{"act3-avif-backfill"}, args: []string{"--version"}, optIn: true,
+		candidates: func() []string { return MotionBinCandidates("act3-avif-backfill") }},
 	{name: "node", binaries: []string{"node"}, args: []string{"--version"}, extra: map[string][]string{
 		"darwin": {"/opt/homebrew/bin/node", "/usr/local/bin/node"},
 		"linux":  {"/usr/local/bin/node", "/usr/bin/node"},
