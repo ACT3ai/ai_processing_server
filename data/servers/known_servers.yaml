@@ -26,7 +26,8 @@ servers:
     local_mode: share
     # Reserved for Gen AI video and work that needs the 5090 (Bryan, 2026-11-06): CPU/ffmpeg tasks never run here.
     # act3.transcription (Whisper) is CPU/ffmpeg-class work too: never here (2026-11-18, ACT3 dialogue audio D3).
-    services_off: [act3.upscale_finish, act3.transcode, act3.video_merge, act3.transcription]
+    # act3.avif_backfill (CPU image encodes) is CPU-class work too: never here (2026-11-22, video_image_formats.mdx §38).
+    services_off: [act3.upscale_finish, act3.transcode, act3.video_merge, act3.transcription, act3.avif_backfill]
     # LLM render tasks (act3.llm_batch) go to the Mac Studio; here ONLY while the 5090 is truly idle: no job running and
     # the GPU quiet (Bryan, 2026-11-19; scheduler machineIdleLocked). Ollama on this box holds up to ~30B models.
     services_idle_only: [act3.llm_batch]
@@ -37,6 +38,7 @@ servers:
     family: bryan
     site: bryan_office
     local_mode: share
+    services_on: [act3.avif_backfill]                           # AVIF back-fill, CPU only (2026-11-22)
   # Bryan's Mac Tower is his DEVELOPMENT machine, not a render server (Bryan, 2026-10-28; 2026-11-06). Detected hardware:
   # Mac Pro (2023), Apple M2 Ultra 24-core CPU (16P + 8E), 60-core GPU, 192 GB, ComputerName "Bryan's Mac Pro 2024".
   # It is NOT the Mac Tower render server (BMTR below), which is a different, older tower. The server
@@ -77,7 +79,8 @@ servers:
     # act3.llm_batch: the LLM render task through BMS's Ollama (Bryan, 2026-11-19: these calls go to the Mac Studio).
     # act3.layers_render: AI Video Layers shot renders (act3-motion-video + act3-motion-audio; motion.mdx §39, §64.5),
     # BMS only for now (2026-11-19).
-    services_on: [act3.video_gen_open_source, act3.upscale_open_source, act3.llm_batch, act3.layers_render]
+    # act3.avif_backfill: the AVIF back-fill of old generated images (CPU only; BPC + BMS, 2026-11-22).
+    services_on: [act3.video_gen_open_source, act3.upscale_open_source, act3.llm_batch, act3.layers_render, act3.avif_backfill]
     # Reserved for OpenClaw, non-NVIDIA Gen AI video, upscalers and big local models (Bryan, 2026-11-06): no CPU finish here.
     services_off: [act3.upscale_finish]
   # The three Nepal office machines (task_authoring.mdx §2, §10 Q1, D-020). Hostnames are placeholders until `init`
