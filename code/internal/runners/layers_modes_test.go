@@ -65,6 +65,15 @@ func TestLayersOutputPerMode(t *testing.T) {
 		{layersJob{Mode: ModePicture, Plan: prores}, "video", "picture.mov", "video/quicktime"},
 		{layersJob{Mode: ModeAudio, Plan: map[string]any{}}, "audio", "audio.wav", "audio/wav"},
 		{layersJob{Mode: ModeJoin}, "video", "final.mp4", "video/mp4"},
+		// VP9 WebM (video_image_formats.mdx §5), ProRes 422 HQ is QuickTime too, a see-through bottom with no codec is
+		// vp9alpha (motion.mdx §77.0 D4, as render_tasks parse_render_plan does), an opaque one stays h264
+		{layersJob{Mode: ModeShot, Plan: map[string]any{"output": map[string]any{"codec": "vp9"}}}, "video", "final.webm", "video/webm"},
+		{layersJob{Mode: ModePicture, Plan: map[string]any{"output": map[string]any{"codec": "VP9Alpha"}}}, "video", "picture.webm", "video/webm"},
+		{layersJob{Mode: ModeShot, Plan: map[string]any{"output": map[string]any{"codec": "prores422hq"}}}, "video", "final.mov", "video/quicktime"},
+		{layersJob{Mode: ModeShot, Plan: map[string]any{"bottom": map[string]any{"kind": "color", "rgba": []any{0.0, 0.0, 0.0, 0.0}}}}, "video", "final.webm", "video/webm"},
+		{layersJob{Mode: ModeShot, Plan: map[string]any{"bottom": map[string]any{"kind": "color", "rgba": []any{0.0, 0.0, 0.0, 1.0}}}}, "video", "final.mp4", "video/mp4"},
+		{layersJob{Mode: ModeShot, Plan: map[string]any{"output": map[string]any{"codec": "h264"}, "bottom": map[string]any{"rgba": []any{0.0, 0.0, 0.0, 0.0}}}}, "video", "final.mp4", "video/mp4"},
+		{layersJob{Mode: ModeJoin, JoinWebM: true}, "video", "final.webm", "video/webm"},
 	} {
 		n, f, k := layersOutput(c.lj)
 		if n != c.name || f != c.file || k != c.kind {
@@ -198,3 +207,26 @@ exit 3
 }
 
 func testingShort() bool { return testing.Short() }
+
+func TestLayersJoinSniffsAWebMPicture(t *testing.T) {
+	d := t.TempDir()
+	webm, mp4 := filepath.Join(d, "p.webm"), filepath.Join(d, "p.mp4")
+	if err := os.WriteFile(webm, []byte{0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mp4, []byte("\x00\x00\x00\x18ftypisom"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !isWebM(webm) || isWebM(mp4) || isWebM(filepath.Join(d, "missing")) {
+		t.Fatal("isWebM: the EBML magic decides, a missing file is not WebM")
+	}
+}
+
+func TestLayersRefusesHEVC(t *testing.T) {
+	for _, c := range []string{"hevc10", "HEVC", "h265"} {
+		plan := map[string]any{"version": 1, "output": map[string]any{"codec": c}, "steps": []any{map[string]any{"kind": "combine", "id": "c"}}}
+		if _, err := parseLayersParams(layersJobWith(t, map[string]any{"mode": "picture", "plan": plan})); err == nil || !strings.Contains(err.Error(), "VF11") {
+			t.Fatalf("%s: want the HEVC refusal, got %v", c, err)
+		}
+	}
+}
