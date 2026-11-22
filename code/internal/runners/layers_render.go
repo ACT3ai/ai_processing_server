@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
@@ -36,13 +37,13 @@ import (
 // mid-job never changes what this job runs; place every asset in the job directory under its own name (extensions
 // matter to FFmpeg and Chromium); rewrite each `asset:<id>` to that absolute path; write plan.json; run
 //
-//	act3-motion-video run --plan <job>/plan.json --out <out>/final.mp4 --work <job>/work --cache <cache>
+//	act3-motion-video run --plan <job>/plan.json --out <out>/final.{mp4,webm,mov} --work <job>/work --cache <cache>
 //	  --audio-bin <job>/bin/act3-motion-audio [--profile hardware_profile.json] --ffmpeg … --ffprobe … --node …
 //	  [--chrome …] [--templates <job>/motion_video/templates --runner <job>/motion_video/html_runner/render.mjs]
 //
 // and forward its JSON progress lines (stderr) as progress, at most about once a second. One output `video`
-// (video/mp4); the job's result is `{summary: <act3-motion-video's stdout JSON>}`, which the engine sends as
-// `complete.body.summary`. Exit 2 (bad plan) → invalid_input, exit 3 → transient, with the error and the last stderr
+// (video/mp4; .webm / video/webm for a vp9 / vp9alpha plan, .mov / video/quicktime for ProRes); the job's result is
+// `{summary: <act3-motion-video's stdout JSON>}`, which the engine sends as `complete.body.summary`. Exit 2 (bad plan) → invalid_input, exit 3 → transient, with the error and the last stderr
 // lines. A time limit scaled by output seconds and HTML layer count (LayersTimeLimit) stops a wedged render; cancel
 // and the limit kill the whole process group (Node, Chromium and FFmpeg children too). Not detached: like FFmpeg, a
 // controller restart renders again (the HTML layer cache makes a re-run cheap).
@@ -97,10 +98,10 @@ type LayersJoinOpts struct {
 // The four kinds of layers task (motion.mdx §39, §49). A whole shot is one task (shot); the same work can also go as
 // separate tasks: the picture (html_render + combine, no sound), the sound (the audio job's WAV), and the join of the two.
 const (
-	ModeShot    = "shot"    // act3-motion-video run: html → combine ‖ audio → join → final.mp4 (output "video")
-	ModePicture = "picture" // act3-motion-video combine: html → combine, no sound → picture.mp4 / .mov (output "video")
+	ModeShot    = "shot"    // act3-motion-video run: html → combine ‖ audio → join → final.mp4 / .webm (VP9) / .mov (ProRes) (output "video")
+	ModePicture = "picture" // act3-motion-video combine: html → combine, no sound → picture.mp4 / .webm / .mov (output "video")
 	ModeAudio   = "audio"   // act3-motion-audio mix: the audio_mix step → audio.wav (output "audio")
-	ModeJoin    = "join"    // act3-motion-join join: inputs `picture` + `audio` (optional) → final.mp4 (output "video")
+	ModeJoin    = "join"    // act3-motion-join join: inputs `picture` + `audio` (optional) → final.mp4, or final.webm for a WebM picture (output "video")
 	// ModeVerify is the output check (motion.mdx §74): act3-motion-verify check, input `video` (+ optional `reference`),
 	// params.expect → verify.json (output "verify"). A FAIL is a finished task whose JSON says FAIL, never a retry.
 	ModeVerify = "verify"
@@ -137,6 +138,8 @@ type layersJob struct {
 	Expect map[string]any
 	// Step is mode html's step id.
 	Step string
+	// JoinWebM (mode join): the picture input is a WebM (VP9), so the joined file is .webm with Opus sound.
+	JoinWebM bool
 }
 
 var assetIDRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
@@ -272,8 +275,12 @@ func parseLayersParams(job *jobs.Job) (layersJob, error) {
 			return layersJob{}, jobs.Errf(jobs.KindInvalidInput, "mode html: the plan has no html_render step %q", t.Step)
 		}
 	}
+	switch planCodec(plan) {
+	case "hevc10", "hevc", "h265", "x265", "hevc_alpha":
+		return layersJob{}, jobs.Errf(jobs.KindInvalidInput, "output.codec: HEVC is never encoded, stored or offered (video_image_formats.mdx VF11); use vp9 or vp9alpha (VP9 WebM), h264, prores422hq or prores4444")
+	}
 	if codec := planCodec(plan); codec == "png" {
-		return layersJob{}, jobs.Errf(jobs.KindInvalidInput, "output.codec png (a folder of frames) cannot be sent back as one output: use h264 or prores4444")
+		return layersJob{}, jobs.Errf(jobs.KindInvalidInput, "output.codec png (a folder of frames) cannot be sent back as one output: use vp9, vp9alpha, h264 or prores4444")
 	}
 	lj := layersJob{Mode: mode, Join: jo, RenderID: t.RenderID, ShotID: t.ShotID, Plan: plan, Assets: t.Assets, DurationSeconds: t.DurationSeconds, Step: t.Step}
 	switch {
@@ -345,16 +352,53 @@ func planHasStep(plan map[string]any, kind string) bool {
 	return false
 }
 
-// planCodec is output.codec ("h264" when the plan does not say).
+// planCodec is output.codec, lowercased. A plan that names no codec is "h264", except one with a see-through bottom
+// (bottom.rgba[3] < 1), which act3-motion-video renders as VP9 WebM with alpha ("vp9alpha", motion.mdx §77.0 D4).
+// This mirrors render_tasks/shared/motion_plan parse_render_plan so the output's name matches what the engine writes.
 func planCodec(plan map[string]any) string {
 	out, _ := plan["output"].(map[string]any)
 	if c, ok := out["codec"].(string); ok && c != "" {
-		return strings.ToLower(c)
+		return strings.ToLower(strings.TrimSpace(c))
+	}
+	if b, ok := plan["bottom"].(map[string]any); ok {
+		if rgba, ok := b["rgba"].([]any); ok && len(rgba) == 4 {
+			if a, ok := rgba[3].(float64); ok && a < 1 {
+				return "vp9alpha"
+			}
+		}
 	}
 	return "h264"
 }
 
-// layersOutput is the output file of a mode: its name, file name and content type.
+// codecContainer is a codec's container: its file extension and content type (video_image_formats.mdx §5: VP9, opaque
+// or alpha, is WebM; ProRes is QuickTime; H.264 and anything older is MP4).
+func codecContainer(codec string) (ext, contentType string) {
+	switch codec {
+	case "vp9", "vp9alpha":
+		return "webm", "video/webm"
+	case "prores4444", "prores422hq":
+		return "mov", "video/quicktime"
+	default:
+		return "mp4", "video/mp4"
+	}
+}
+
+// isWebM reports whether the file at path starts with the EBML magic (1A 45 DF A3) of a WebM / Matroska file.
+func isWebM(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var b [4]byte
+	if _, err := io.ReadFull(f, b[:]); err != nil {
+		return false
+	}
+	return b == [4]byte{0x1A, 0x45, 0xDF, 0xA3}
+}
+
+// layersOutput is the output file of a mode: its name, file name and content type. The video's container follows the
+// plan's codec (mode join: the picture's own container, lj.JoinWebM), so a VP9 render comes back as .webm / video/webm.
 func layersOutput(lj layersJob) (name, file, contentType string) {
 	switch lj.Mode {
 	case ModeAudio:
@@ -363,16 +407,17 @@ func layersOutput(lj layersJob) (name, file, contentType string) {
 		return "verify", "verify.json", "application/json"
 	case ModeHTML:
 		return "html", "html.json", "application/json"
-	case ModePicture:
-		if planCodec(lj.Plan) == "prores4444" {
-			return "video", "picture.mov", "video/quicktime"
-		}
-		return "video", "picture.mp4", "video/mp4"
-	default:
-		if lj.Plan != nil && planCodec(lj.Plan) == "prores4444" {
-			return "video", "final.mov", "video/quicktime"
+	case ModeJoin:
+		if lj.JoinWebM {
+			return "video", "final.webm", "video/webm"
 		}
 		return "video", "final.mp4", "video/mp4"
+	case ModePicture:
+		ext, ct := codecContainer(planCodec(lj.Plan))
+		return "video", "picture." + ext, ct
+	default:
+		ext, ct := codecContainer(planCodec(lj.Plan))
+		return "video", "final." + ext, ct
 	}
 }
 
@@ -1042,6 +1087,9 @@ func (LayersRender) Run(ctx context.Context, job *jobs.Job, env Env, rep Reporte
 	}
 	if err != nil {
 		return nil, err
+	}
+	if lj.Mode == ModeJoin {
+		lj.JoinWebM = isWebM(env.Inputs["picture"])
 	}
 	outName, outFile, outType := layersOutput(lj)
 	outPath, err := filepath.Abs(filepath.Join(env.OutDir, outFile))
