@@ -78,6 +78,9 @@ type layersTask struct {
 	LayersPlan      json.RawMessage `json:"layersPlan"`
 	Assets          []LayersAsset   `json:"assets"`
 	HTMLLayers      *int            `json:"htmlLayers"`
+	Expect          json.RawMessage `json:"expect"`
+	// Step is mode html's html_render step id (join spec §7.2 stage 3.2: one HTML clip per task).
+	Step string `json:"step"`
 }
 
 type layersParams struct {
@@ -98,9 +101,25 @@ const (
 	ModePicture = "picture" // act3-motion-video combine: html → combine, no sound → picture.mp4 / .mov (output "video")
 	ModeAudio   = "audio"   // act3-motion-audio mix: the audio_mix step → audio.wav (output "audio")
 	ModeJoin    = "join"    // act3-motion-join join: inputs `picture` + `audio` (optional) → final.mp4 (output "video")
+	// ModeVerify is the output check (motion.mdx §74): act3-motion-verify check, input `video` (+ optional `reference`),
+	// params.expect → verify.json (output "verify"). A FAIL is a finished task whose JSON says FAIL, never a retry.
+	ModeVerify = "verify"
+	// ModeHTML renders ONE html_render step of the plan into the render cache (act3-motion-video html --step ID): the
+	// staged stage 3.2 of the join spec §7 (one task per HTML clip, in parallel). Its frames stay in this server's
+	// cache, keyed by their render hash, so the picture task that follows on the same server (affinity, §8.3) finds
+	// them; the output is the command's JSON summary (output "html", html.json).
+	ModeHTML = "html"
 )
 
-var layersModes = []string{ModeShot, ModePicture, ModeAudio, ModeJoin}
+var layersModes = []string{ModeShot, ModePicture, ModeAudio, ModeJoin, ModeVerify, ModeHTML}
+
+// LayersRunnerVersion is bumped when the runner's modes or contract change. Every layers summary carries
+// `runner: {modes, version}`, which production reads to decide whether this server can take one task per stage
+// (appsrv tracks-stages.logic.ts dispatchModeFor).
+const LayersRunnerVersion = 2
+
+// LayersModes is every mode this runner accepts (a copy).
+func LayersModes() []string { return slices.Clone(layersModes) }
 
 // layersJob is the job's params, resolved.
 type layersJob struct {
@@ -112,6 +131,10 @@ type layersJob struct {
 	Assets          []LayersAsset
 	HTMLLayers      int
 	DurationSeconds float64
+	// Expect is mode verify's params.expect (a JSON object, motion.mdx §74.2); nil = no expectation.
+	Expect map[string]any
+	// Step is mode html's step id.
+	Step string
 }
 
 var assetIDRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
@@ -148,6 +171,12 @@ func parseLayersParams(job *jobs.Job) (layersJob, error) {
 		if rt.ShotID == "" {
 			rt.ShotID = t.ShotID
 		}
+		if rt.Step == "" {
+			rt.Step = t.Step
+		}
+		if len(rt.Expect) == 0 {
+			rt.Expect = t.Expect
+		}
 		t = *rt
 	}
 	mode := strings.ToLower(strings.TrimSpace(t.Mode))
@@ -168,6 +197,22 @@ func parseLayersParams(job *jobs.Job) (layersJob, error) {
 		return layersJob{}, jobs.Errf(jobs.KindInvalidInput, "params.join.audioBitrate %q is not like 256k", jo.AudioBitrate)
 	}
 	raw := firstRaw(t.Plan, t.LayersPlan)
+	if mode == ModeVerify {
+		// the check needs no plan: its input is the finished file, its expectation params.expect
+		lj := layersJob{Mode: mode, RenderID: t.RenderID, ShotID: t.ShotID, DurationSeconds: t.DurationSeconds}
+		if e := firstRaw(t.Expect); e != nil {
+			if err := json.Unmarshal(e, &lj.Expect); err != nil || lj.Expect == nil {
+				return layersJob{}, jobs.Errf(jobs.KindInvalidInput, "params.expect must be a JSON object (motion.mdx §74.2)")
+			}
+			if s, ok := lj.Expect["seconds"].(float64); ok && lj.DurationSeconds <= 0 {
+				lj.DurationSeconds = s
+			}
+			if f, ok := lj.Expect["lengthFlicks"].(float64); ok && f > 0 && lj.DurationSeconds <= 0 {
+				lj.DurationSeconds = f / FlicksPerSecond
+			}
+		}
+		return lj, nil
+	}
 	if mode == ModeJoin {
 		// the join needs no plan: its two inputs are files; the plan, when sent, only gives the shot's length
 		lj := layersJob{Mode: mode, Join: jo, RenderID: t.RenderID, ShotID: t.ShotID, DurationSeconds: t.DurationSeconds}
@@ -217,13 +262,23 @@ func parseLayersParams(job *jobs.Job) (layersJob, error) {
 	if mode == ModePicture && !planHasStep(plan, "combine") {
 		return layersJob{}, jobs.Errf(jobs.KindInvalidInput, "mode picture needs a combine step in the plan")
 	}
+	if mode == ModeHTML {
+		if t.Step == "" || !assetIDRe.MatchString(t.Step) {
+			return layersJob{}, jobs.Errf(jobs.KindInvalidInput, "mode html needs params.step, the id of one html_render step")
+		}
+		if !planHasStepID(plan, "html_render", t.Step) {
+			return layersJob{}, jobs.Errf(jobs.KindInvalidInput, "mode html: the plan has no html_render step %q", t.Step)
+		}
+	}
 	if codec := planCodec(plan); codec == "png" {
 		return layersJob{}, jobs.Errf(jobs.KindInvalidInput, "output.codec png (a folder of frames) cannot be sent back as one output: use h264 or prores4444")
 	}
-	lj := layersJob{Mode: mode, Join: jo, RenderID: t.RenderID, ShotID: t.ShotID, Plan: plan, Assets: t.Assets, DurationSeconds: t.DurationSeconds}
+	lj := layersJob{Mode: mode, Join: jo, RenderID: t.RenderID, ShotID: t.ShotID, Plan: plan, Assets: t.Assets, DurationSeconds: t.DurationSeconds, Step: t.Step}
 	switch {
 	case mode == ModeAudio:
 		lj.HTMLLayers = 0 // the audio job never starts Chromium
+	case mode == ModeHTML:
+		lj.HTMLLayers = 1 // exactly one HTML clip
 	case t.HTMLLayers != nil:
 		lj.HTMLLayers = max(*t.HTMLLayers, 0)
 	default:
@@ -245,6 +300,17 @@ func firstRaw(rs ...json.RawMessage) json.RawMessage {
 }
 
 var bitrateRe = regexp.MustCompile(`^[1-9][0-9]{1,3}k$`)
+
+// planHasStepID: a step of this kind with this id.
+func planHasStepID(plan map[string]any, kind, id string) bool {
+	steps, _ := plan["steps"].([]any)
+	for _, st := range steps {
+		if m, ok := st.(map[string]any); ok && m["kind"] == kind && m["id"] == id {
+			return true
+		}
+	}
+	return false
+}
 
 func planHasStep(plan map[string]any, kind string) bool {
 	steps, _ := plan["steps"].([]any)
@@ -270,6 +336,10 @@ func layersOutput(lj layersJob) (name, file, contentType string) {
 	switch lj.Mode {
 	case ModeAudio:
 		return "audio", "audio.wav", "audio/wav"
+	case ModeVerify:
+		return "verify", "verify.json", "application/json"
+	case ModeHTML:
+		return "html", "html.json", "application/json"
 	case ModePicture:
 		if planCodec(lj.Plan) == "prores4444" {
 			return "video", "picture.mov", "video/quicktime"
@@ -486,6 +556,7 @@ func LayersTimeLimit(durationSeconds float64, htmlLayers int) time.Duration {
 type LayersBins struct {
 	Video, Audio string // act3-motion-video, act3-motion-audio
 	Join         string // act3-motion-join (mode join)
+	Verify       string // act3-motion-verify (mode verify)
 	FFmpeg       string
 	FFprobe      string
 	Node         string
@@ -658,13 +729,18 @@ func expandTilde(p string) string {
 }
 
 // layersEnginesFor is what a mode runs: the video job needs both Rust binaries (it starts the audio job itself) and Node
-// for the HTML runner; the audio job only act3-motion-audio; the join only act3-motion-join. FFmpeg and ffprobe always.
+// for the HTML runner; the audio job only act3-motion-audio; the join only act3-motion-join; the check only
+// act3-motion-verify. FFmpeg and ffprobe always.
 func layersEnginesFor(mode string) []string {
 	switch mode {
 	case ModeAudio:
 		return []string{"act3_motion_audio", "ffmpeg", "ffprobe"}
 	case ModeJoin:
 		return []string{"act3_motion_join", "ffmpeg", "ffprobe"}
+	case ModeVerify:
+		return []string{"act3_motion_verify", "ffmpeg", "ffprobe"}
+	case ModeHTML:
+		return []string{"act3_motion_video", "ffmpeg", "ffprobe", "node"}
 	default:
 		return []string{"act3_motion_video", "act3_motion_audio", "ffmpeg", "ffprobe", "node"}
 	}
@@ -699,6 +775,15 @@ func (LayersRender) Check(_ context.Context, job *jobs.Job, env Env) error {
 		}
 		if !names["picture"] {
 			return jobs.Errf(jobs.KindInvalidInput, "mode join needs an input named picture (and usually one named audio)")
+		}
+	}
+	if lj.Mode == ModeVerify {
+		names := map[string]bool{}
+		for _, in := range job.Payload.Inputs {
+			names[in.Name] = true
+		}
+		if !names["video"] {
+			return jobs.Errf(jobs.KindInvalidInput, "mode verify needs an input named video (and optionally one named reference)")
 		}
 	}
 	if len(lj.Assets) > 0 {
@@ -775,8 +860,9 @@ func freezeLayersTools(env Env, jobDir, cache, mode string) (LayersBins, []strin
 	if c := env.Engines["chromium"]; c != nil {
 		b.Chrome = c.Path
 	}
-	bins := map[string]*string{"act3_motion_video": &b.Video, "act3_motion_audio": &b.Audio, "act3_motion_join": &b.Join}
-	names := map[string]string{"act3_motion_video": "act3-motion-video", "act3_motion_audio": "act3-motion-audio", "act3_motion_join": "act3-motion-join"}
+	bins := map[string]*string{"act3_motion_video": &b.Video, "act3_motion_audio": &b.Audio, "act3_motion_join": &b.Join, "act3_motion_verify": &b.Verify}
+	names := map[string]string{"act3_motion_video": "act3-motion-video", "act3_motion_audio": "act3-motion-audio", "act3_motion_join": "act3-motion-join",
+		"act3_motion_verify": "act3-motion-verify"}
 	from := ""
 	for _, eng := range layersEnginesFor(mode) {
 		dst, ok := bins[eng]
@@ -791,7 +877,7 @@ func freezeLayersTools(env Env, jobDir, cache, mode string) (LayersBins, []strin
 		from = filepath.Dir(src)
 	}
 	notes = append(notes, "binaries frozen from "+from)
-	if mode != ModeShot && mode != ModePicture {
+	if mode != ModeShot && mode != ModePicture && mode != ModeHTML {
 		return b, notes, nil
 	}
 	if b.Chrome != "" && !strings.Contains(b.Chrome, "headless") {
@@ -822,6 +908,18 @@ func freezeLayersTools(env Env, jobDir, cache, mode string) (LayersBins, []strin
 	return b, notes, nil
 }
 
+// LayersHTMLCommand is act3-motion-video's argument list for mode html: one html_render step into the cache.
+func LayersHTMLCommand(b LayersBins, jobDir, cacheDir, step string) []string {
+	args := []string{"html", "--plan", filepath.Join(jobDir, "plan.json"), "--step", step, "--cache", cacheDir}
+	for _, kv := range [][2]string{{"--profile", b.Profile}, {"--ffmpeg", b.FFmpeg}, {"--ffprobe", b.FFprobe}, {"--node", b.Node},
+		{"--chrome", b.Chrome}, {"--templates", b.Templates}, {"--runner", b.Runner}} {
+		if kv[1] != "" {
+			args = append(args, kv[0], kv[1])
+		}
+	}
+	return args
+}
+
 // LayersAudioCommand is act3-motion-audio's argument list for mode audio.
 func LayersAudioCommand(b LayersBins, jobDir, outPath string) []string {
 	return []string{"mix", "--plan", filepath.Join(jobDir, "plan.json"), "--out", outPath, "--ffmpeg", b.FFmpeg}
@@ -840,6 +938,54 @@ func LayersJoinCommand(b LayersBins, picture, audio, outPath string, o LayersJoi
 		args = append(args, "--audio-bitrate", o.AudioBitrate)
 	}
 	return args
+}
+
+// LayersVerifyCommand is act3-motion-verify's argument list for mode verify (motion.mdx §74).
+func LayersVerifyCommand(b LayersBins, video, reference, expectPath, outPath string) []string {
+	args := []string{"check", "--in", video, "--out", outPath, "--ffmpeg", b.FFmpeg, "--ffprobe", b.FFprobe}
+	if expectPath != "" {
+		args = append(args, "--expect", expectPath)
+	}
+	if reference != "" {
+		args = append(args, "--reference", reference)
+	}
+	return args
+}
+
+// VerifyExpectFor is params.expect with its file references made local: `pictureFrom` and each `soundWindows[].source`
+// that names one of the job's inputs (e.g. "reference", "voice") becomes that input's path on this server. Any other
+// value is left as sent (the check reports a source it cannot read).
+func VerifyExpectFor(expect map[string]any, inputs map[string]string) map[string]any {
+	if expect == nil {
+		return nil
+	}
+	out := make(map[string]any, len(expect))
+	for k, v := range expect {
+		out[k] = v
+	}
+	if s, ok := out["pictureFrom"].(string); ok && inputs[s] != "" {
+		out["pictureFrom"] = inputs[s]
+	}
+	if ws, ok := out["soundWindows"].([]any); ok {
+		copied := make([]any, len(ws))
+		for i, w := range ws {
+			m, ok := w.(map[string]any)
+			if !ok {
+				copied[i] = w
+				continue
+			}
+			c := make(map[string]any, len(m))
+			for k, v := range m {
+				c[k] = v
+			}
+			if s, ok := c["source"].(string); ok && inputs[s] != "" {
+				c["source"] = inputs[s]
+			}
+			copied[i] = c
+		}
+		out["soundWindows"] = copied
+	}
+	return out
 }
 
 var errLayersLimit = errors.New("layers render over its time limit")
@@ -887,6 +1033,23 @@ func (LayersRender) Run(ctx context.Context, job *jobs.Job, env Env, rep Reporte
 			return nil, jobs.Errf(jobs.KindInvalidInput, "mode join needs an input named picture")
 		}
 		prog, args = []string{bins.Join}, LayersJoinCommand(bins, picture, audio, outPath, lj.Join)
+	case ModeVerify:
+		video := env.Inputs["video"]
+		if video == "" {
+			return nil, jobs.Errf(jobs.KindInvalidInput, "mode verify needs an input named video")
+		}
+		expectPath := ""
+		if e := VerifyExpectFor(lj.Expect, env.Inputs); e != nil {
+			expectPath = filepath.Join(jobDir, "expect.json")
+			b, err := json.MarshalIndent(e, "", "  ")
+			if err != nil {
+				return nil, jobs.Wrap(jobs.KindInternal, err, "encode expect.json")
+			}
+			if err := os.WriteFile(expectPath, b, 0o600); err != nil {
+				return nil, jobs.Wrap(jobs.KindInfra, err, "write expect.json")
+			}
+		}
+		prog, args = []string{bins.Verify}, LayersVerifyCommand(bins, video, env.Inputs["reference"], expectPath, outPath)
 	default:
 		paths, err := PlaceLayersAssets(lj.Assets, env.Inputs, filepath.Join(jobDir, "assets"))
 		if err != nil {
@@ -908,6 +1071,8 @@ func (LayersRender) Run(ctx context.Context, job *jobs.Job, env Env, rep Reporte
 		rep.Log(fmt.Sprintf("layers_render: %d assets", len(paths)))
 		if lj.Mode == ModeAudio {
 			prog, args = []string{bins.Audio}, LayersAudioCommand(bins, jobDir, outPath)
+		} else if lj.Mode == ModeHTML {
+			prog, args = []string{bins.Video}, LayersHTMLCommand(bins, jobDir, cache, lj.Step)
 		} else {
 			args = LayersCommand(bins, jobDir, outPath, cache)
 			if lj.Mode == ModePicture {
@@ -962,6 +1127,10 @@ func (LayersRender) Run(ctx context.Context, job *jobs.Job, env Env, rep Reporte
 	})
 	runtimeMS := time.Since(t0).Milliseconds()
 	summary := lastJSONObject(stdout)
+	if err != nil && lj.Mode == ModeVerify && LayersExitCode(err) == 3 && fileAtLeast(outPath, 2) && summary["result"] == "FAIL" {
+		// the check ran and found errors: that is its answer (verify.json says FAIL), not a failed task to retry
+		err = nil
+	}
 	if err != nil {
 		if errors.Is(context.Cause(runCtx), errLayersLimit) && ctx.Err() == nil {
 			return nil, jobs.Errf(jobs.KindTimeout, "layers render (mode %s) stopped at its time limit (%s for %.1f s with %d HTML layers); last output: %s", lj.Mode, limit, lj.DurationSeconds, lj.HTMLLayers, strings.Join(tail, " | "))
@@ -972,15 +1141,43 @@ func (LayersRender) Run(ctx context.Context, job *jobs.Job, env Env, rep Reporte
 		return nil, layersFailure(err, summary, tail, job.ID, tool)
 	}
 	// act3-motion-video and act3-motion-join print {"ok": true, …}; act3-motion-audio prints its mix summary
-	if ok, has := summary["ok"].(bool); summary == nil || (has && !ok) || (!has && lj.Mode != ModeAudio) {
+	if lj.Mode == ModeVerify {
+		if r, _ := summary["result"].(string); r != "PASS" && r != "WARN" && r != "FAIL" {
+			return nil, layersFailure(fmt.Errorf("%s exited without a PASS / WARN / FAIL summary", tool), summary, tail, job.ID, tool)
+		}
+	} else if ok, has := summary["ok"].(bool); summary == nil || (has && !ok) || (!has && lj.Mode != ModeAudio) {
 		return nil, layersFailure(fmt.Errorf("%s exited 0 without an ok summary", tool), summary, tail, job.ID, tool)
+	}
+	if lj.Mode == ModeHTML {
+		// the frames are in the cache; the output is the command's own summary (dir, white dir, chroma key, timings)
+		b, err := json.MarshalIndent(summary, "", "  ")
+		if err != nil {
+			return nil, jobs.Wrap(jobs.KindInternal, err, "encode html.json")
+		}
+		if err := os.WriteFile(outPath, b, 0o600); err != nil {
+			return nil, jobs.Wrap(jobs.KindInfra, err, "write html.json")
+		}
 	}
 	if !fileAtLeast(outPath, 1) {
 		return nil, jobs.Errf(jobs.KindInternal, "%s reported ok but wrote no %s", tool, outPath)
 	}
+	// what this runner can do, on every summary (join spec §7, staged dispatch): production reads it from the stored
+	// summary of the server's last render (appsrv tracks-stages.service.ts serverModes)
+	if summary != nil {
+		summary["runner"] = map[string]any{"modes": LayersModes(), "version": LayersRunnerVersion}
+	}
 	meta := map[string]any{"runtime_ms": runtimeMS, "html_layers": lj.HTMLLayers, "duration_s": lj.DurationSeconds, "mode": lj.Mode}
 	rep.Progress(1, fmt.Sprintf("%s: %.1f s of output in %.1f s", lj.Mode, lj.DurationSeconds, float64(runtimeMS)/1000))
 	data := map[string]any{"summary": summary, "runtime_ms": runtimeMS, "render_id": lj.RenderID, "shot_id": lj.ShotID, "mode": lj.Mode}
+	if lj.Mode == ModeVerify {
+		// the whole verify.json rides on the result too (small), so the caller needs no second download
+		var v map[string]any
+		if b, err := os.ReadFile(outPath); err == nil && json.Unmarshal(b, &v) == nil {
+			data["verify"] = v
+		}
+		data["result"] = summary["result"]
+		meta["result"] = summary["result"]
+	}
 	return &Result{Outputs: []jobs.Output{{Name: outName, Path: outPath, ContentType: outType, Meta: meta}}, Data: data}, nil
 }
 

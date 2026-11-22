@@ -340,3 +340,22 @@
     code/internal/runners/cancel.go; code/internal/runners/oss.go (runDetached); code/internal/taskhost/taskhost.go;
     code/internal/procs/procs.go; code/internal/jobs/stop.go; code/internal/scheduler/{server,execute,queue}.go;
     code/internal/api/api.go (cancelBy); code/cmd/ai_processing_server/queuecmd.go (printStop).
+
+- id: D-029
+  title: "Nepal takes customer data for rendering without disk encryption; finished jobs delete their data (amends D-020)"
+  status: decided
+  date: 2026-11-21
+  decision: >
+    Customer data may come down to the Nepal render servers (NPL1-3) for rendering with no disk encryption, the same as
+    the Bryan-office machines under D4; D-020's "once enrollment verifies disk encryption" no longer applies to Nepal.
+    The condition is that render jobs delete their data when they are done: Nepal sets ACT3_RENDER_KEEP_WORK_DAYS=1,
+    so the film/servers engine's hourly prune removes a finished job's folder within a day. The server key is still
+    required (enrollment through nepal_N). Nepal's free-disk minimum is lowered to 60 GB for now (NPL1's disk is
+    176 GB), and render tasks sent to Nepal should stay efficient.
+  why: "Bryan, 2026-11-21: lower the limit for now, and make sure the render tasks become very efficient when they go to
+    the Nepal servers; customer data coming down to the server for rendering is fine, we just want to make sure render
+    jobs delete their data when they're done."
+  code: >
+    ~/BGit/all/film/pm/subp/render_queue/render_task/servers/NPL{1,2,3}.yaml (customer_data: true);
+    ~/BGit/all/film/code/subp/backend/servers/render-catalog.ts mayRun; ~/BGit/all/film/pm/subp/backend/servers/
+    nepal_server/justfile items customer_data and disk (DISK_MIN_GB 60); server_roles.mdx §5.
