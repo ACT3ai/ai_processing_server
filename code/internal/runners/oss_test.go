@@ -536,3 +536,25 @@ func TestLastLineSkipsOurGrammar(t *testing.T) {
 		t.Errorf("no error line: got %q", l)
 	}
 }
+
+// prod 2026-11-26 B5090: SeedVR2 crashed with Windows fast-fail 0xc0000409 and the job was reported with its last stack
+// frame ("VCRUNTIME140.dll!CxxThrowException", which matched the error-word regex). The reason above it is the line.
+func TestLastLineSkipsNativeStackFrames(t *testing.T) {
+	tail := "ACT3_STAGE upscaling\n" +
+		"terminate called after throwing an instance of 'c10::Error'\n" +
+		"  what():  CUDA error: an illegal memory access was encountered\n" +
+		"00007FFBD8BC52C700007FFBD8BC5230 VCRUNTIME140.dll!CxxThrowException [<unknown file> @ <unknown line number>]\n" +
+		"00007FFB9A1B000000007FFB9A1B0100 c10_cuda.dll!c10::cuda::c10_cuda_check_implementation [<unknown file> @ <unknown line number>]\n"
+	if l := lastLine(tail); l != "what():  CUDA error: an illegal memory access was encountered" {
+		t.Fatalf("lastLine = %q", l)
+	}
+	linux := "RuntimeError: CUDA error: out of memory\n#0 0x00007f12 in c10::Error::Error\n#1 0x00007f34 in at::native::empty_cuda\n"
+	if l := lastLine(linux); l != "RuntimeError: CUDA error: out of memory" {
+		t.Fatalf("lastLine = %q", l)
+	}
+	// only frames: the last frame is still named (better than "no output")
+	only := "00007FFBD8BC52C700007FFBD8BC5230 VCRUNTIME140.dll!CxxThrowException [<unknown file> @ <unknown line number>]\n"
+	if l := lastLine(only); !strings.Contains(l, "CxxThrowException") {
+		t.Fatalf("lastLine = %q", l)
+	}
+}

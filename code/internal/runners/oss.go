@@ -373,13 +373,28 @@ var reGrammar = regexp.MustCompile(`^ACT3_(STAGE|PROGRESS|NOTE)\b`)
 // ends every run with its sponsor links), so the last line is often not the reason.
 var reErrorLine = regexp.MustCompile(`(?i)\b\w*(error|exception)\b|out of memory|traceback|killed|no such file|not found|failed`)
 
-// lastLine names the failure: the last line that reports an error, else the last line of output.
+// reNativeFrame: one frame of a native stack trace that a crashed process prints last (Windows fast-fail
+// 0xc0000409: "00007FFBD8BC52C700007FFBD8BC5230 VCRUNTIME140.dll!CxxThrowException [<unknown file> @ <unknown line
+// number>]"; glibc / macOS backtraces: "#3 0x00007f… in c10::Error::Error" / "3 libc10.dylib 0x0000… c10::…"). It is
+// where the process died, never why: "CxxThrowException" matched reErrorLine, so before 2026-11-26 every SeedVR2 crash
+// on B5090 was reported with this frame and the real reason above it (a CUDA or torch error) was lost.
+var reNativeFrame = regexp.MustCompile(`(?i)^(?:[0-9a-f]{8,}\s*[0-9a-f]*\s+\S+\.(?:dll|exe|sys)!|#\d+\s+0x[0-9a-f]+\s|\d+\s+\S+\.(?:dylib|so[.\d]*)\s+0x[0-9a-f]+\s)|<unknown file>`)
+
+// lastLine names the failure: the last line that reports an error, else the last line of output. Native stack frames
+// are skipped (reNativeFrame); when nothing but frames is left, the last frame is still better than nothing.
 func lastLine(tail string) string {
 	lines := strings.Split(strings.TrimSpace(tail), "\n")
 	last := ""
+	frame := ""
 	for i := len(lines) - 1; i >= 0; i-- {
 		l := strings.TrimSpace(lines[i])
 		if l == "" || reGrammar.MatchString(l) {
+			continue
+		}
+		if reNativeFrame.MatchString(l) {
+			if frame == "" {
+				frame = l
+			}
 			continue
 		}
 		if reErrorLine.MatchString(l) && !strings.HasPrefix(l, "Traceback") {
@@ -390,6 +405,9 @@ func lastLine(tail string) string {
 		}
 	}
 	if last == "" {
+		if frame != "" {
+			return truncate(frame, 400)
+		}
 		return "no output"
 	}
 	return truncate(last, 400)
