@@ -411,8 +411,9 @@ func describeExit(why string) string {
 
 // reNativeFrame: one frame of a native stack dump, which never explains a failure by itself. PyTorch's c10 backtrace on
 // Windows ("00007FFB…5230 VCRUNTIME140.dll!CxxThrowException [<unknown file> @ <unknown line number>]"), its Linux
-// form ("frame #3: … (0x7f… in /…/libc10.so)"), and the "Exception raised from … (most recent call first):" header.
-var reNativeFrame = regexp.MustCompile(`(?i)^(([0-9a-f]{8,}\s*)+\S+\.(dll|exe|pyd|so)!|frame #\d+:|exception raised from .*most recent call first|.*<unknown file> @ <unknown line number>)`)
+// form ("frame #3: … (0x7f… in /…/libc10.so)"), the "Exception raised from … (most recent call first):" header, and
+// glibc / macOS backtraces ("#3 0x00007f… in c10::Error::Error" / "3 libc10.dylib 0x0000… c10::…").
+var reNativeFrame = regexp.MustCompile(`(?i)^(?:(?:[0-9a-f]{8,}\s*)+\S+\.(?:dll|exe|sys|pyd|so)!|#\d+\s+0x[0-9a-f]+\s|\d+\s+\S+\.(?:dylib|so[.\d]*)\s+0x[0-9a-f]+\s|frame #\d+:|exception raised from .*most recent call first)|<unknown file>`)
 
 // reFaultHandler: Python's faulthandler dump (PYTHONFAULTHANDLER=1): "Fatal Python error: Aborted", the
 // "Thread 0x… (most recent call first):" / "Current thread …" headers, and its `  File "…", line N in f` frames.
