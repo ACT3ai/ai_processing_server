@@ -109,7 +109,7 @@ func kandinskyTask(snap snapshot.Snapshot, env Env, p videoParams, image, out st
 	if p.Kind == "i2v" && image != "" {
 		argv = append(argv, "--image", image)
 	}
-	vars := []string{"PYTHONUNBUFFERED=1"}
+	vars := []string{"PYTHONUNBUFFERED=1", pyFaultHandler}
 	if ff := enginePath(env, "ffmpeg"); ff != "" {
 		vars = append(vars, "ACT3_FFMPEG="+ff)
 	}

@@ -10,7 +10,9 @@ package jobs
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/ACT3ai/ai_processing_server/internal/logging"
@@ -162,14 +164,18 @@ type Transition struct {
 // Job is the record the server keeps and the API returns.
 type Job struct {
 	// Asynq TaskInfo-compatible fields.
-	ID            string          `json:"id"`
-	Queue         string          `json:"queue"` // platform: act3 | wtc | direct
-	Type          string          `json:"type"`  // service id
-	Payload       Envelope        `json:"payload"`
-	State         State           `json:"state"`
-	MaxRetry      int             `json:"max_retry"`
-	Retried       int             `json:"retried"`
-	LastErr       string          `json:"last_err,omitempty"`
+	ID       string   `json:"id"`
+	Queue    string   `json:"queue"` // platform: act3 | wtc | direct
+	Type     string   `json:"type"`  // service id
+	Payload  Envelope `json:"payload"`
+	State    State    `json:"state"`
+	MaxRetry int      `json:"max_retry"`
+	Retried  int      `json:"retried"`
+	LastErr  string   `json:"last_err,omitempty"`
+	// ErrTail is the failed attempt's output tail (the lines BEFORE the one-line reason: a native crash prints its
+	// real exception there), redacted and at most ErrTailMax bytes. The render server sends it to production as the
+	// failure's logTail. Empty for a job that did not fail, or whose runner has no output to show.
+	ErrTail       string          `json:"err_tail,omitempty"`
 	LastFailedAt  *time.Time      `json:"last_failed_at,omitempty"`
 	Timeout       int64           `json:"timeout_seconds"`
 	Deadline      *time.Time      `json:"deadline,omitempty"`
@@ -287,6 +293,33 @@ type Error struct {
 	Kind    ErrorKind
 	Message string
 	Err     error
+	// Tail is the runner's output tail behind Message (Job.ErrTail), when it has one.
+	Tail string
+}
+
+// ErrTailMax caps Job.ErrTail: production keeps 4 KB of a failure's logTail.
+const ErrTailMax = 3800
+
+// WithTail attaches a runner's output tail to a classified error (kept to the last ErrTailMax bytes, whole lines).
+func (e *Error) WithTail(tail string) *Error {
+	tail = strings.TrimSpace(tail)
+	if len(tail) > ErrTailMax {
+		tail = tail[len(tail)-ErrTailMax:]
+		if i := strings.IndexByte(tail, '\n'); i >= 0 && i < len(tail)-1 {
+			tail = tail[i+1:]
+		}
+	}
+	e.Tail = tail
+	return e
+}
+
+// TailOf is the output tail a failure carries ("" when none).
+func TailOf(err error) string {
+	var je *Error
+	if errors.As(err, &je) {
+		return je.Tail
+	}
+	return ""
 }
 
 func (e *Error) Error() string {

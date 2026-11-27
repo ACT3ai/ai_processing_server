@@ -198,6 +198,18 @@ the gate (§8); **should** rules are checked in review.
 * **R12. Classify every failure. (must)** Exit with one of the error kinds: `invalid_input`, `content_policy` (never
   retried), `transient`, `infra`, `timeout` (retried), `internal` (alert). Out of VRAM is `infra` so another machine
   with more VRAM can try; a corrupt input file is `invalid_input`.
+  * **Failure evidence (2026-11-26).** A failed task-host render must name its cause. Prod 2026-11-18..26: SeedVR2 on
+    B5090 died 8 times with `exit status 0xc0000409 … VCRUNTIME140.dll!CxxThrowException` and that one native stack
+    frame was all that reached production. Now: (1) the one-line reason skips native stack frames (c10 backtraces,
+    `frame #N:`, `Exception raised from …`) and faulthandler dumps, so it is the exception's own message;
+    (2) a Windows exit status is named (`0xc0000409 = STATUS_STACK_BUFFER_OVERRUN: …`); (3) the message adds where
+    the task was (`python was in f (file.py:N)` from faulthandler, the last phase line); (4) every Python task runs
+    with `PYTHONFAULTHANDLER=1`; (5) the redacted output tail (≤ 3800 bytes) rides on the job as `err_tail`
+    (GET /v1/jobs/{id}), which the render server sends to production as the failure's `logTail`; (6) the full
+    `task.log` is kept in `data/git_ignore/failed_logs/<job>.log` (newest 30, last 4 MB each) before the run
+    directory is removed, and the message names that path.
+    Implemented in:
+    ~/BGit/act3/ai_processing_server/code/internal/runners/oss.go runDetached, lastLine, describeExit, crashContext, keepFailedLog
 * **R13. Inputs are untrusted. (must)** Verify sha256 and size of every input; probe media with ffprobe; never execute
   anything from an input; no shell strings (argv arrays only). The task host enforces URL allow-lists before the
   runner sees a URL.

@@ -200,7 +200,7 @@ func seedvr2Task(p upscaleParams, src, out, accel string) detachedTask {
 		argv = append(argv, "--vae_decode_tiled")
 	}
 	argv = append(argv, strings.Fields(os.Getenv("SEEDVR2_EXTRA_ARGS"))...)
-	env := []string{"PYTHONUNBUFFERED=1"}
+	env := []string{"PYTHONUNBUFFERED=1", pyFaultHandler}
 	if accel == "mps" {
 		env = append(env, "PYTORCH_ENABLE_MPS_FALLBACK=1")
 	}

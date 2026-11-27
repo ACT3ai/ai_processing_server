@@ -76,7 +76,7 @@ func flashvsrTask(snap snapshot.Snapshot, env Env, scale float64, src, out strin
 		venvPython(home), snap.Path("code/scripts/upscale/flashvsr/run_flashvsr.py"),
 		"--input", src, "--output", out, "--scale", strconv.FormatFloat(scale, 'f', -1, 64),
 	}
-	vars := []string{"PYTHONUNBUFFERED=1", "ACT3_OSS_HOME=" + home}
+	vars := []string{"PYTHONUNBUFFERED=1", pyFaultHandler, "ACT3_OSS_HOME=" + home}
 	if ff := enginePath(env, "ffmpeg"); ff != "" {
 		vars = append(vars, "ACT3_FFMPEG="+ff)
 	}
