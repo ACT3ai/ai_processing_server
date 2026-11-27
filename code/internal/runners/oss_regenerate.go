@@ -942,7 +942,7 @@ func comfyPath(home string, rel []string) string {
 
 // h3Env: both H3 scripts resolve ffmpeg / ffprobe through H3R_<TOOL>, then PATH.
 func h3Env(env Env) []string {
-	vars := []string{"PYTHONUNBUFFERED=1"}
+	vars := []string{"PYTHONUNBUFFERED=1", pyFaultHandler}
 	for _, t := range []string{"ffmpeg", "ffprobe"} {
 		if p := enginePath(env, t); p != "" {
 			vars = append(vars, "H3R_"+strings.ToUpper(t)+"="+p)

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 
 	"github.com/ACT3ai/ai_processing_server/internal/errlog"
@@ -221,15 +222,25 @@ func runDetached(ctx context.Context, job *jobs.Job, env Env, rep Reporter, outN
 		return nil, jobs.Wrap(jobs.KindInfra, err, "read task.json of the finished task host")
 	}
 	if x.Code != 0 || x.OutputBytes == 0 {
-		elog.Ignore("removing a failed run directory", os.RemoveAll(dir), "job_id", job.ID) // a retry starts clean
+		// The run directory goes (a retry starts clean), but its full log is kept first: a native crash's real
+		// exception is often far above the last line, and the next crash must name its cause (failedLogKeep).
+		kept := keepFailedLog(env, dir, job.ID)
+		elog.Ignore("removing a failed run directory", os.RemoveAll(dir), "job_id", job.ID)
 		if x.TimedOut {
-			return nil, jobs.Errf(jobs.KindTimeout, "%s", x.Error)
+			return nil, jobs.Errf(jobs.KindTimeout, "%s", x.Error).WithTail(errTail(x.Tail))
 		}
-		why := x.Error
+		why := describeExit(x.Error)
 		if x.Code == 0 {
 			why = "exit 0 but no output was written"
 		}
-		return nil, jobs.Errf(failureKind(x.Tail), "render failed (%s): %s", why, lastLine(x.Tail))
+		msg := "render failed (" + why + "): " + lastLine(x.Tail)
+		if at := crashContext(x.Tail, t.Phases); at != "" {
+			msg += " [" + at + "]"
+		}
+		if kept != "" {
+			msg += " [full log on this server: " + kept + "]"
+		}
+		return nil, jobs.Errf(failureKind(x.Tail), "%s", msg).WithTail(errTail(x.Tail))
 	}
 	// Never mark a render done on exit code alone: a truncated or empty-stream file would be uploaded and billed.
 	if err := validateVideo(enginePath(env, "ffprobe"), t.Output, t.ExpectFrames); err != nil {
@@ -365,6 +376,197 @@ func validateVideo(ffprobe, path string, expect int) error {
 	return nil
 }
 
+// ===== FAILURE EVIDENCE (prod 2026-11-18..26: SeedVR2 on B5090 died 8 times "exit status 0xc0000409 ...
+// VCRUNTIME140.dll!CxxThrowException" and nothing else reached production; each retry then succeeded) =====
+
+// pyFaultHandler goes in every Python task's environment: when the interpreter dies natively (an abort, a fail-fast,
+// an access violation) faulthandler prints every thread's Python stack to stderr first, so the tail says which call
+// was running (crashContext). It costs nothing until a crash.
+const pyFaultHandler = "PYTHONFAULTHANDLER=1"
+
+// ntStatus names the Windows NTSTATUS exit codes a crashed process ends with. Go prints them as "exit status 0x…".
+var ntStatus = map[string]string{
+	"0xc0000409": "STATUS_STACK_BUFFER_OVERRUN: a native fail-fast, usually an uncaught C++ exception (std::terminate) in PyTorch, CUDA or a codec",
+	"0xc0000005": "STATUS_ACCESS_VIOLATION: a native crash (bad memory access)",
+	"0xc00000fd": "STATUS_STACK_OVERFLOW: a native crash",
+	"0xc0000374": "STATUS_HEAP_CORRUPTION: a native crash",
+	"0xc000013a": "STATUS_CONTROL_C_EXIT: stopped by Ctrl+C or a console close",
+	"0x40010004": "DBG_TERMINATE_PROCESS: the process was killed from outside",
+	"0xe06d7363": "an uncaught C++ exception",
+}
+
+var reExitStatus = regexp.MustCompile(`exit status (0x[0-9a-fA-F]{8})`)
+
+// describeExit adds what a Windows exit status means: "exit status 0xc0000409 = STATUS_STACK_BUFFER_OVERRUN: …".
+func describeExit(why string) string {
+	m := reExitStatus.FindStringSubmatch(why)
+	if m == nil {
+		return why
+	}
+	if what, ok := ntStatus[strings.ToLower(m[1])]; ok {
+		return strings.Replace(why, m[0], m[0]+" = "+what, 1)
+	}
+	return why
+}
+
+// reNativeFrame: one frame of a native stack dump, which never explains a failure by itself. PyTorch's c10 backtrace on
+// Windows ("00007FFB…5230 VCRUNTIME140.dll!CxxThrowException [<unknown file> @ <unknown line number>]"), its Linux
+// form ("frame #3: … (0x7f… in /…/libc10.so)"), the "Exception raised from … (most recent call first):" header, and
+// glibc / macOS backtraces ("#3 0x00007f… in c10::Error::Error" / "3 libc10.dylib 0x0000… c10::…").
+var reNativeFrame = regexp.MustCompile(`(?i)^(?:(?:[0-9a-f]{8,}\s*)+\S+\.(?:dll|exe|sys|pyd|so)!|#\d+\s+0x[0-9a-f]+\s|\d+\s+\S+\.(?:dylib|so[.\d]*)\s+0x[0-9a-f]+\s|frame #\d+:|exception raised from .*most recent call first)|<unknown file>`)
+
+// reFaultHandler: Python's faulthandler dump (PYTHONFAULTHANDLER=1): "Fatal Python error: Aborted", the
+// "Thread 0x… (most recent call first):" / "Current thread …" headers, and its `  File "…", line N in f` frames.
+var reFaultHandler = regexp.MustCompile(`^(Fatal Python error:|(Current thread|Thread) 0x[0-9a-fA-F]+ .*most recent call first|File ".*", line \d+ in |Extension modules:|Windows fatal exception:)`)
+
+// reFaultFrame is one faulthandler frame: File "x.py", line 12 in decode.
+var reFaultFrame = regexp.MustCompile(`^File "([^"]+)", line (\d+) in (\S+)`)
+
+func noiseLine(l string) bool {
+	return reGrammar.MatchString(l) || reNativeFrame.MatchString(l) || reFaultHandler.MatchString(l)
+}
+
+// crashContext says where a crashed render was: the innermost Python frame of a faulthandler dump (the call that
+// was running when the process died) and the last line of the task's own phase (SeedVR2: encoding, upscaling,
+// decoding, post-processing). "" when the tail shows neither.
+func crashContext(tail string, phases []taskhost.Phase) string {
+	lines := strings.Split(strings.TrimSpace(tail), "\n")
+	var parts []string
+	for i, l := range lines {
+		l = strings.TrimSpace(l)
+		if !strings.HasPrefix(l, "Current thread") && !(strings.HasPrefix(l, "Thread 0x") && strings.Contains(l, "most recent call first")) {
+			continue
+		}
+		// the first frame under the header is the innermost call (most recent first); prefer the current thread's
+		for _, f := range lines[i+1:] {
+			if m := reFaultFrame.FindStringSubmatch(strings.TrimSpace(f)); m != nil {
+				parts = append(parts, fmt.Sprintf("python was in %s (%s:%s)", m[3], baseAnyOS(m[1]), m[2]))
+				break
+			} else if strings.TrimSpace(f) != "" {
+				break
+			}
+		}
+		if strings.HasPrefix(l, "Current thread") {
+			break
+		}
+	}
+	if len(parts) > 1 { // a dump lists every thread; the current one came last in this loop
+		parts = parts[len(parts)-1:]
+	}
+	var res []*regexp.Regexp
+	for _, p := range phases {
+		if r, err := regexp.Compile(p.Match); err == nil {
+			res = append(res, r)
+		}
+	}
+	for i := len(lines) - 1; i >= 0 && len(res) > 0; i-- {
+		l := strings.TrimSpace(lines[i])
+		if l == "" || noiseLine(l) {
+			continue
+		}
+		hit := false
+		for _, r := range res {
+			if r.MatchString(l) {
+				hit = true
+				break
+			}
+		}
+		if hit {
+			parts = append(parts, "last phase line: "+truncate(l, 160))
+			break
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+// baseAnyOS is the file name of a path written on any OS (a Windows server's frames, read on any machine).
+func baseAnyOS(p string) string {
+	if i := strings.LastIndexAny(p, `/\`); i >= 0 {
+		return p[i+1:]
+	}
+	return p
+}
+
+// errTail is the failure's evidence for production (Job.ErrTail): the tail without our own grammar lines.
+func errTail(tail string) string {
+	var keep []string
+	for _, l := range strings.Split(tail, "\n") {
+		if !reGrammar.MatchString(strings.TrimSpace(l)) {
+			keep = append(keep, strings.TrimRight(l, "\r"))
+		}
+	}
+	return strings.TrimSpace(strings.Join(keep, "\n"))
+}
+
+// failedLogKeep: how many failed renders' logs a machine keeps in <state>/failed_logs/ (newest first), and the most
+// of each one it keeps (its end).
+const (
+	failedLogKeep  = 30
+	failedLogBytes = 4 << 20
+)
+
+// keepFailedLog copies a failed run's task.log to <state>/failed_logs/<job>.log before the run directory is removed,
+// prunes the folder to the newest failedLogKeep, and returns the kept path ("" when there was no log or the copy
+// failed: never a reason to fail differently).
+func keepFailedLog(env Env, dir, jobID string) string {
+	src := filepath.Join(dir, taskhost.LogFile)
+	in, err := os.Open(src)
+	if err != nil {
+		return ""
+	}
+	defer in.Close()
+	if st, err := in.Stat(); err == nil && st.Size() > failedLogBytes {
+		if _, err := in.Seek(st.Size()-failedLogBytes, io.SeekStart); err != nil {
+			return ""
+		}
+	}
+	keepDir := filepath.Join(stateDir(env), "failed_logs")
+	if err := os.MkdirAll(keepDir, 0o700); err != nil {
+		elog.Warn("keeping a failed render's log", err, "job_id", jobID)
+		return ""
+	}
+	dst := filepath.Join(keepDir, safeID(jobID)+".log")
+	out, err := os.Create(dst)
+	if err != nil {
+		elog.Warn("keeping a failed render's log", err, "job_id", jobID)
+		return ""
+	}
+	_, cerr := io.Copy(out, in)
+	if err := errors.Join(cerr, out.Close()); err != nil {
+		elog.Warn("keeping a failed render's log", err, "job_id", jobID)
+		return ""
+	}
+	pruneFailedLogs(keepDir, failedLogKeep)
+	return dst
+}
+
+func pruneFailedLogs(dir string, keep int) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type f struct {
+		path string
+		mod  int64
+	}
+	var fs []f
+	for _, e := range ents {
+		if e.IsDir() || filepath.Ext(e.Name()) != ".log" {
+			continue
+		}
+		if info, err := e.Info(); err == nil {
+			fs = append(fs, f{filepath.Join(dir, e.Name()), info.ModTime().UnixNano()})
+		}
+	}
+	if len(fs) <= keep {
+		return
+	}
+	sort.Slice(fs, func(i, j int) bool { return fs[i].mod > fs[j].mod })
+	for _, x := range fs[keep:] {
+		elog.Ignore("pruning an old failed render log", os.Remove(x.path), "path", x.path)
+	}
+}
+
 // reGrammar: our own stage, progress and note lines never explain a failure. stdout and stderr are read
 // separately, so the error a script prints on stderr can land before its last progress line.
 var reGrammar = regexp.MustCompile(`^ACT3_(STAGE|PROGRESS|NOTE)\b`)
@@ -373,28 +575,25 @@ var reGrammar = regexp.MustCompile(`^ACT3_(STAGE|PROGRESS|NOTE)\b`)
 // ends every run with its sponsor links), so the last line is often not the reason.
 var reErrorLine = regexp.MustCompile(`(?i)\b\w*(error|exception)\b|out of memory|traceback|killed|no such file|not found|failed`)
 
-// reNativeFrame: one frame of a native stack trace that a crashed process prints last (Windows fast-fail
-// 0xc0000409: "00007FFBD8BC52C700007FFBD8BC5230 VCRUNTIME140.dll!CxxThrowException [<unknown file> @ <unknown line
-// number>]"; glibc / macOS backtraces: "#3 0x00007f… in c10::Error::Error" / "3 libc10.dylib 0x0000… c10::…"). It is
-// where the process died, never why: "CxxThrowException" matched reErrorLine, so before 2026-11-26 every SeedVR2 crash
-// on B5090 was reported with this frame and the real reason above it (a CUDA or torch error) was lost.
-var reNativeFrame = regexp.MustCompile(`(?i)^(?:[0-9a-f]{8,}\s*[0-9a-f]*\s+\S+\.(?:dll|exe|sys)!|#\d+\s+0x[0-9a-f]+\s|\d+\s+\S+\.(?:dylib|so[.\d]*)\s+0x[0-9a-f]+\s)|<unknown file>`)
-
 // lastLine names the failure: the last line that reports an error, else the last line of output. Native stack frames
-// are skipped (reNativeFrame); when nothing but frames is left, the last frame is still better than nothing.
+// and faulthandler dumps are skipped (a frame "…dll!CxxThrowException" says "exception" but names nothing: the
+// exception's message is the line above the dump); they are the answer only when the tail holds nothing else.
 func lastLine(tail string) string {
+	if l := pickLine(tail, true); l != "" {
+		return l
+	}
+	if l := pickLine(tail, false); l != "" {
+		return l
+	}
+	return "no output"
+}
+
+func pickLine(tail string, skipDumps bool) string {
 	lines := strings.Split(strings.TrimSpace(tail), "\n")
 	last := ""
-	frame := ""
 	for i := len(lines) - 1; i >= 0; i-- {
 		l := strings.TrimSpace(lines[i])
-		if l == "" || reGrammar.MatchString(l) {
-			continue
-		}
-		if reNativeFrame.MatchString(l) {
-			if frame == "" {
-				frame = l
-			}
+		if l == "" || reGrammar.MatchString(l) || (skipDumps && noiseLine(l)) {
 			continue
 		}
 		if reErrorLine.MatchString(l) && !strings.HasPrefix(l, "Traceback") {
@@ -405,10 +604,7 @@ func lastLine(tail string) string {
 		}
 	}
 	if last == "" {
-		if frame != "" {
-			return truncate(frame, 400)
-		}
-		return "no output"
+		return ""
 	}
 	return truncate(last, 400)
 }

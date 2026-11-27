@@ -18,6 +18,7 @@ import (
 	"github.com/ACT3ai/ai_processing_server/internal/jobs"
 	"github.com/ACT3ai/ai_processing_server/internal/logging"
 	"github.com/ACT3ai/ai_processing_server/internal/procs"
+	"github.com/ACT3ai/ai_processing_server/internal/redact"
 	"github.com/ACT3ai/ai_processing_server/internal/runners"
 	"github.com/ACT3ai/ai_processing_server/internal/storage"
 )
@@ -143,6 +144,7 @@ func (s *Server) execute(ctx context.Context, cancel context.CancelCauseFunc, jo
 			}
 		}
 		j.Progress = 1
+		j.ErrTail = "" // an earlier attempt's tail is not this success's
 		s.finishLocked(j, jobs.Completed, "", jobs.StageDone, "done", nil)
 		s.log.Info("job done", "job_id", j.ID, "service", j.Type, "platform", j.Queue, "slot", job.Slot.ID,
 			"duration", time.Since(started).Round(time.Millisecond), "outputs", outputSummary(j.Outputs))
@@ -162,6 +164,9 @@ func (s *Server) execute(ctx context.Context, cancel context.CancelCauseFunc, jo
 	}
 	recordUnexpected(job, kind, stage, msg, err)
 	rep.Log(fmt.Sprintf("failed in %s: %s: %s", stage, kind, msg))
+	// the lines behind the one-line reason (a native crash prints its real exception there): GET /v1/jobs/{id}
+	// err_tail, which the render server sends to production as the failure's logTail
+	j.ErrTail = redact.Text(jobs.TailOf(err))
 	s.finishLocked(j, jobs.Archived, kind, stage, msg, &def.Retry.RetryOn)
 }
 

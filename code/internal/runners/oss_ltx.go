@@ -121,7 +121,7 @@ func ltxTask(p videoParams, image, last, out string, w, h, frames int) detachedT
 		extra = "--quantization fp8-cast --offload cpu"
 	}
 	argv = append(argv, strings.Fields(extra)...)
-	env := []string{"PYTHONUNBUFFERED=1", "LTX2_COMPUTE_DTYPE=bfloat16"}
+	env := []string{"PYTHONUNBUFFERED=1", pyFaultHandler, "LTX2_COMPUTE_DTYPE=bfloat16"}
 	if accelerator() == "mps" {
 		env = append(env, "PYTORCH_ENABLE_MPS_FALLBACK=1")
 	}
