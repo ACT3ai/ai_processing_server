@@ -103,6 +103,20 @@ func TestMagi2Checks(t *testing.T) {
 	}
 }
 
+// Production's 480p / 720p MAGI-2 Preview tiers draw the 540p stage at 12.5 fps and send that rate as the job's fps.
+func TestMagi2FractionalFPSDecodes(t *testing.T) {
+	t.Setenv("APS_FAKE_MODELS", "on")
+	job := familyJob(map[string]any{"render_type": "magi_2_preview", "model": Magi2Model, "kind": "t2v", "width": 896,
+		"height": 512, "fps": 12.5, "frames": 125, "duration_seconds": 10, "prompt": "A fox runs through snow."})
+	if err := (OSSVideo{}).Check(t.Context(), job, Env{}); err != nil {
+		t.Fatalf("a 12.5 fps MAGI-2 job must pass Check: %v", err)
+	}
+	var p videoParams
+	if err := decodeParams(job, &p); err != nil || p.FPS != 12.5 || magi2Preset(p.Height) != "540p" {
+		t.Fatalf("decoded %+v (%v)", p, err)
+	}
+}
+
 func TestMagi2Argv(t *testing.T) {
 	t.Setenv("ACT3_MAGI2_WSL_DISTRO", "")
 	t.Setenv("ACT3_MAGI2_HOME", "")
