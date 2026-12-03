@@ -60,14 +60,17 @@ var (
 	ProfileKandinsky    = CancelProfile{Name: "kandinsky_6", Grace: 20 * time.Second, GPU: true}
 	ProfileH3           = CancelProfile{Name: "minimax_h3", Grace: 45 * time.Second, GPU: true}
 	ProfileH3Regenerate = CancelProfile{Name: "open_h3_regenerate", Grace: 45 * time.Second, GPU: true}
-	ProfileFFmpeg       = CancelProfile{Name: "ffmpeg", Grace: 5 * time.Second}
-	ProfileFake         = CancelProfile{Name: "fake", Grace: 3 * time.Second}
+	// MAGI-2 Preview inside WSL2 (oss_magi2.go): a refiner forward is minutes long on the all-SSD profile, and the
+	// wrapper must see <run>/work/cancel and kill its Linux process group before wsl.exe is killed.
+	ProfileMagi2  = CancelProfile{Name: "magi_2_preview", Grace: 60 * time.Second, GPU: true}
+	ProfileFFmpeg = CancelProfile{Name: "ffmpeg", Grace: 5 * time.Second}
+	ProfileFake   = CancelProfile{Name: "fake", Grace: 3 * time.Second}
 )
 
 // Profiles lists every profile, for the spec's table test and `ai_processing_server cancel --profiles`.
 func Profiles() []CancelProfile {
 	return []CancelProfile{ProfileSeedVR2, ProfileFlashVSR, ProfileWan, ProfileLTX, ProfileKandinsky, ProfileH3,
-		ProfileH3Regenerate, ProfileFFmpeg, ProfileWhisper, ProfileLLMBatch, ProfileLayers, ProfileFake}
+		ProfileH3Regenerate, ProfileMagi2, ProfileFFmpeg, ProfileWhisper, ProfileLLMBatch, ProfileLayers, ProfileFake}
 }
 
 func profileByName(name string) (CancelProfile, bool) {
@@ -113,6 +116,12 @@ func stopTask(dir string, rep Reporter) *jobs.StopReport {
 	rep.Log(fmt.Sprintf("cancel mode: asking the %s task host to stop (grace %.0f s)", prof.Name, r.GraceSeconds))
 	if err := taskhost.Cancel(dir); err != nil {
 		r.Problems = append(r.Problems, "could not write the cancel file: "+err.Error())
+	}
+	if prof.Name == ProfileMagi2.Name {
+		// the WSL wrapper watches its own work dir: killing wsl.exe alone does not stop the Linux process
+		if err := os.WriteFile(filepath.Join(dir, "work", "cancel"), []byte("cancel\n"), 0o600); err != nil {
+			r.Problems = append(r.Problems, "could not write the MAGI-2 wrapper's cancel file: "+err.Error())
+		}
 	}
 
 	// 2. wait for the task host's own stop
@@ -194,6 +203,9 @@ func (f funcReporter) Log(l string)             { f(l) }
 // finishStop does steps 4–7 for both entry points: verify the tree, the GPU, clean, report. removeDir=false leaves the
 // directory to the caller.
 func finishStop(r *jobs.StopReport, dir string, prof CancelProfile, rep Reporter, removeDir bool) {
+	if prof.Name == ProfileMagi2.Name {
+		magi2StopInside() // whatever survived inside WSL still holds the GPU
+	}
 	tr := treeOf(dir)
 	// 4. verify the tree is gone (stragglers are killed while waiting)
 	deadline := time.Now().Add(TreeVerifyWait)

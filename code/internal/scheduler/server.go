@@ -377,6 +377,10 @@ func (s *Server) acceptLocked(env jobs.Envelope, platform string, retried int, m
 	if env.TimeoutSeconds > 0 {
 		timeout = time.Duration(env.TimeoutSeconds) * time.Second
 	}
+	// a model whose one clip takes hours (MAGI-2 Preview: 2.5-3.7 h on the 5090) never gets less than it needs
+	if floor := runners.RunTimeoutFloor(def.ID, env.Params); floor > timeout {
+		timeout = floor
+	}
 	now := time.Now().UTC()
 	j := &jobs.Job{
 		ID: id, Queue: env.Platform, Type: def.ID, Payload: env, MaxRetry: maxRetry,

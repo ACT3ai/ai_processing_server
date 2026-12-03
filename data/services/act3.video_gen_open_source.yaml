@@ -1,7 +1,7 @@
 schema_version: 1
 id: act3.video_gen_open_source
 platform: act3
-title: "Open-source video generation on our own GPUs: Wan 2.2 A14B now (model wan2.2-a14b); LTX 2.5, Hunyuan later"
+title: "Open-source video generation on our own GPUs: Wan 2.2 (wan2.2-a14b), LTX-2.5, Kandinsky 6.0, MiniMax H3, MAGI-2 Preview (magi-2-preview, B5090 via WSL2)"
 # runner oss_video: render_wan.py from the job's frozen snapshot, in a detached task host, so a git pull or a
 # controller restart never stops a render (code/internal/runners/oss_video.go, pm/task_authoring.mdx §5).
 runner: oss_video
@@ -22,5 +22,7 @@ models:
   wan2.2-ti2v-5b: { min_vram_gb: 6, min_unified_memory_gb: 48, resources_per_job: { ram_gb: 48, vram_gb: 6 } }
 max_parallel_default: 1
 # Measured worst case: Wan 2.2 at 1280x720, 81 frames, 20 steps without Lightning on the Mac Studio (MPS).
+# MAGI-2 Preview (magi-2-preview) takes 2.5-3.7 h per 10 s clip on the 5090: the scheduler raises its run timeout to 6 h
+# (runners.RunTimeoutFloor). Its install is in WSL2, not ~/act3_render (oss_magi2.go).
 timeouts: { stage_inputs: 30m, run: 180m, upload: 20m }
 retry: { max_attempts: 2, retry_on: [transient, infra] }
