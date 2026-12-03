@@ -142,6 +142,11 @@ func (OSSVideo) Check(_ context.Context, job *jobs.Job, env Env) error {
 			return err
 		}
 		installProblem = func() string { return h3InstallProblemFor(job) }
+	case p.Model == Magi2Model:
+		if err := magi2Check(job, p); err != nil {
+			return err
+		}
+		installProblem = magi2InstallProblem
 	default:
 		if err := wanCheck(job, p); err != nil {
 			return err
@@ -176,7 +181,7 @@ func wanCheck(job *jobs.Job, p videoParams) error {
 
 // videoModelIDs: every model this runner renders, for "not built" answers.
 func videoModelIDs() []string {
-	return append(wanModelIDs(), LTXModel, "kandinsky-6.0-lite", "kandinsky-6.0-pro", H3Model)
+	return append(wanModelIDs(), LTXModel, "kandinsky-6.0-lite", "kandinsky-6.0-pro", H3Model, Magi2Model)
 }
 
 func (OSSVideo) Run(ctx context.Context, job *jobs.Job, env Env, rep Reporter) (*Result, error) {
@@ -194,6 +199,8 @@ func (OSSVideo) Run(ctx context.Context, job *jobs.Job, env Env, rep Reporter) (
 			w, h, frames = kandinskyFrame(p)
 		case p.Model == H3Model:
 			w, h = h3Frame(p)
+		case p.Model == Magi2Model:
+			w, h = p.Width, p.Height
 		default:
 			w, h, frames = wanFrame(p)
 		}
@@ -207,9 +214,18 @@ func (OSSVideo) Run(ctx context.Context, job *jobs.Job, env Env, rep Reporter) (
 			return kandinskyTask(snap, env, p, inputs["first_frame"], out, w, h, frames), nil
 		case p.Model == H3Model:
 			return h3Task(snap, env, p, inputs, out, w, h)
+		case p.Model == Magi2Model:
+			return magi2Task(p, inputs["first_frame"], out)
 		}
 		return wanTask(snap, p, inputs["first_frame"], out, w, h, frames), nil
 	})
+	if err == nil && res != nil && p.Model == Magi2Model && !FakeModels() {
+		for _, o := range res.Outputs {
+			if !fileAtLeast(o.Path, magi2MinOutputBytes) {
+				return nil, jobs.Errf(jobs.KindInternal, "MAGI-2 Preview wrote a clip under %d KB: noise or a failed mux", magi2MinOutputBytes>>10)
+			}
+		}
+	}
 	if err == nil && res != nil && p.Model == H3Model {
 		for i := range res.Outputs {
 			res.Outputs[i].Meta = map[string]any{"license_cleared": H3RegenerateLicenseCleared, "delivery": deliveryOf(p.Delivery)}
