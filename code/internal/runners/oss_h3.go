@@ -121,7 +121,7 @@ func h3Seconds(p videoParams) float64 {
 		if fps <= 0 {
 			fps = h3FPS
 		}
-		return float64(*p.Frames) / float64(fps)
+		return float64(*p.Frames) / fps
 	}
 	return p.DurationSeconds
 }

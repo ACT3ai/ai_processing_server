@@ -132,8 +132,8 @@ func ltxTask(p videoParams, image, last, out string, w, h, frames int) detachedT
 // its duration.
 func framesWanted(p videoParams, fps int) int {
 	if p.Frames != nil && *p.Frames > 0 {
-		if p.FPS > 0 && p.FPS != fps {
-			return int(math.Round(float64(*p.Frames-1)*float64(fps)/float64(p.FPS))) + 1
+		if p.FPS > 0 && p.FPS != float64(fps) {
+			return int(math.Round(float64(*p.Frames-1)*float64(fps)/p.FPS)) + 1
 		}
 		return *p.Frames
 	}

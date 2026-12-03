@@ -72,7 +72,7 @@ type videoParams struct {
 	Height          int     `json:"height"`
 	DurationSeconds float64 `json:"duration_seconds"`
 	Frames          *int    `json:"frames"`
-	FPS             int     `json:"fps"` // the rate Frames was counted at; another model's fps keeps the duration
+	FPS             float64 `json:"fps"` // the rate Frames was counted at (MAGI-2 Preview 540p: 12.5); another model's fps keeps the duration
 	Steps           *int    `json:"steps"`
 	Seed            *int64  `json:"seed"`
 	Prompt          string  `json:"prompt"`
