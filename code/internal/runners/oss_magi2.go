@@ -26,8 +26,9 @@ import (
 //
 // (on Linux the same `bash <home>/run_magi2.sh …` with plain paths). The wrapper (installed by the Ansible role
 // act3_magi2_onprem, ~/BGit/all/film/devops/deploy/ansible/roles/act3_magi2_onprem/files/run_magi2.sh) exports the
-// all-SSD memory profile, prints ACT3_PROGRESS <pct>, ends a failure with "ACT3_ERROR <kind>: <sentence>", and watches
-// <work>/cancel (killing the Linux process group) because killing wsl.exe does not reliably stop the process inside.
+// memory profile (experts in RAM when WSL has ~96 GiB, else streamed from SSD), prints ACT3_PROGRESS <pct>, ends a
+// failure with "ACT3_ERROR <kind>: <sentence>", and watches <work>/cancel (killing the Linux process group) because
+// killing wsl.exe does not reliably stop the process inside.
 //
 // Spec: ~/BGit/all/film/pm/subp/video_gen_ai/sand/5090_magi_2/5090_magi_2.mdx §9.4, §12, §14, §18.
 const (
