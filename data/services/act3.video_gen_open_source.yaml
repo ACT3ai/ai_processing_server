@@ -22,7 +22,8 @@ models:
   wan2.2-ti2v-5b: { min_vram_gb: 6, min_unified_memory_gb: 48, resources_per_job: { ram_gb: 48, vram_gb: 6 } }
 max_parallel_default: 1
 # Measured worst case: Wan 2.2 at 1280x720, 81 frames, 20 steps without Lightning on the Mac Studio (MPS).
-# MAGI-2 Preview (magi-2-preview) takes ~2 h per 10 s 1080p clip on the 5090 (~4 h when its experts stream from SSD):
+# MAGI-2 Preview (magi-2-preview) takes ~1 h 40 per 10 s 1080p clip on the 5090 (~28 min when it finishes a cached
+# 540p draft, ~4 h when its experts stream from SSD):
 # the scheduler raises its run timeout to 6 h
 # (runners.RunTimeoutFloor). Its install is in WSL2, not ~/act3_render (oss_magi2.go).
 timeouts: { stage_inputs: 30m, run: 180m, upload: 20m }
