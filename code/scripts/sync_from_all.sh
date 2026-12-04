@@ -26,3 +26,20 @@ copy film/code/subp/video_gen_ai/nvidia/h3_regenerate_2k/render_h3_regenerate.py
 	"the oss_regenerate runner (code/internal/runners/oss_regenerate.go)"
 copy film/code/subp/video_gen_ai/nvidia/h3_regenerate_2k/render_h3_generate.py video_gen/h3_regenerate/render_h3_generate.py \
 	"the oss_video runner for MiniMax H3 (code/internal/runners/oss_h3.go); it imports render_h3_regenerate.py beside it"
+
+# The open-source Gen AI audio resident worker (audio_gen_ai_open_source.mdx §22, §68.2), a whole directory, copied as is
+# (no header; it is a Python package). Run by the resident service act3-oss-audio, which the oss_audio runner
+# (code/internal/runners/oss_audio.go) calls over 127.0.0.1. The source may not exist yet: then nothing is copied.
+copy_dir() { # copy_dir <source dir relative to ALL> <dest dir relative to HERE>
+	src="$ALL/$1"; dst="$HERE/$2"
+	if [ ! -d "$src" ]; then
+		echo "skipped $2 (no $src yet)"
+		return 0
+	fi
+	rm -rf "$dst.tmp" && mkdir -p "$dst.tmp"
+	cp -R "$src/." "$dst.tmp/"
+	find "$dst.tmp" \( -name __pycache__ -o -name .venv -o -name '*.pyc' \) -prune -exec rm -rf {} + 2>/dev/null || true
+	rm -rf "$dst" && mv "$dst.tmp" "$dst"
+	echo "synced $2/"
+}
+copy_dir film/code/subp/audio/gen_ai_audio/open_source/worker oss_audio

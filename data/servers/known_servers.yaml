@@ -64,7 +64,7 @@ servers:
     site: bryan_office
     local_mode: share
     services_on: [act3.upscale_finish]
-    services_off: [act3.transcription]                          # Whisper not installed or measured there (2026-11-18)
+    services_off: [act3.transcription, act3.audio_gen_open_source]   # Whisper not installed or measured there (2026-11-18); open-source audio never (audio_gen_ai_open_source.mdx §21.2)
   - key: BMS
     display_name: "Bryan Mac Studio"
     servers_dir: Bryan_Mac_Studio
@@ -93,7 +93,7 @@ servers:
     family: office
     site: nepal_office
     local_mode: idle_only
-    services_off: [act3.transcription]                          # Whisper not installed or measured there (2026-11-18)
+    services_off: [act3.transcription, act3.audio_gen_open_source]   # Whisper not installed or measured there (2026-11-18); open-source audio never: no GPU measured (audio_gen_ai_open_source.mdx §21.2)
   - key: NPL2
     display_name: "Nepal 2"
     match: { hostname: ["NPL2", "nepal-2"] }                     # placeholder
@@ -101,7 +101,7 @@ servers:
     family: office
     site: nepal_office
     local_mode: idle_only
-    services_off: [act3.transcription]                          # Whisper not installed or measured there (2026-11-18)
+    services_off: [act3.transcription, act3.audio_gen_open_source]   # Whisper not installed or measured there (2026-11-18); open-source audio never: no GPU measured (audio_gen_ai_open_source.mdx §21.2)
   - key: NPL3
     display_name: "Nepal 3"
     match: { hostname: ["NPL3", "nepal-3"] }                     # placeholder
@@ -109,4 +109,4 @@ servers:
     family: office
     site: nepal_office
     local_mode: idle_only
-    services_off: [act3.transcription]                          # Whisper not installed or measured there (2026-11-18)
+    services_off: [act3.transcription, act3.audio_gen_open_source]   # Whisper not installed or measured there (2026-11-18); open-source audio never: no GPU measured (audio_gen_ai_open_source.mdx §21.2)

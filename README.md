@@ -117,7 +117,7 @@ Rules:
 | `act3.upscale_open_source` (SeedVR2, FlashVSR) | python | NVIDIA 24 GB+ |
 | `act3.video_merge`, `act3.transcode` | ffmpeg | CPU (NVENC / VideoToolbox optional) |
 | `act3.blender_render` | blender | GPU preferred |
-| `act3.tts_local` (Kokoro) | python | CPU or Apple |
+| `act3.audio_gen_open_source` (open-source voice, SFX, voice training; category `audio_gen`) | oss_audio | NVIDIA or Apple GPU; B5090, BMS, BPC opt in; never BMTR / Nepal. Calls the resident worker act3-oss-audio on 127.0.0.1:5310 |
 | `act3.layers_render` (AI Video Layers) | layers_render | CPU; BMS only (act3-motion-video + act3-motion-audio, Node, Chromium) |
 | `wtc.transcription` | whisper | Apple or NVIDIA, CPU fallback |
 | `wtc.ai_description`, `wtc.ocr` | python | GPU / CPU |

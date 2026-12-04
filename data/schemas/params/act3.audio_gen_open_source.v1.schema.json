@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "act3.audio_gen_open_source.v1",
+  "title": "act3.audio_gen_open_source params (v1)",
+  "description": "Params of the open-source Gen AI audio service. Mirrors ~/BGit/all/film/pm/subp/audio/gen_ai_audio/open_source/audio_gen_ai_open_source.mdx §21.3 (properties) and §68.2. Other top-level keys the ACT3 render server sends (kind, quality, ...) are allowed and ignored by the runner (code/internal/runners/oss_audio.go). No price, no secret, no URL in properties (render_task.mdx §6.1).",
+  "type": "object",
+  "required": ["task_type", "properties"],
+  "properties": {
+    "task_type": { "enum": ["oss_audio_voice", "oss_audio_sfx", "oss_audio_train"] },
+    "render_type": { "enum": ["oss_audio_voice", "oss_audio_sfx", "oss_audio_train"] },
+    "model": { "type": "string", "minLength": 1 },
+    "kind": { "const": "audio_gen" },
+    "quality": {},
+    "properties": { "type": "object" }
+  },
+  "additionalProperties": true,
+  "allOf": [
+    {
+      "if": { "properties": { "task_type": { "const": "oss_audio_voice" } } },
+      "then": { "properties": { "properties": { "$ref": "#/$defs/voice" } } }
+    },
+    {
+      "if": { "properties": { "task_type": { "const": "oss_audio_sfx" } } },
+      "then": { "properties": { "properties": { "$ref": "#/$defs/sfx" } } }
+    },
+    {
+      "if": { "properties": { "task_type": { "const": "oss_audio_train" } } },
+      "then": { "properties": { "properties": { "$ref": "#/$defs/train" } } }
+    }
+  ],
+  "$defs": {
+    "storageKey": { "type": "string", "minLength": 1, "not": { "pattern": "^[a-zA-Z][a-zA-Z0-9+.-]*://" } },
+    "output": {
+      "type": "object",
+      "properties": {
+        "format": { "const": "wav" },
+        "sampleRate": { "const": 48000 },
+        "channels": { "enum": [1, 2] }
+      }
+    },
+    "voice": {
+      "type": "object",
+      "required": ["op", "model", "seed"],
+      "properties": {
+        "op": { "enum": ["tts", "design", "edit", "vc", "audition", "duration_fit"] },
+        "model": { "type": "string", "minLength": 1 },
+        "text": { "type": "string", "maxLength": 4000 },
+        "language": { "type": "string" },
+        "referenceAudio": { "$ref": "#/$defs/storageKey" },
+        "referenceText": { "type": "string" },
+        "emotion": { "type": "string" },
+        "instruction": { "type": "string" },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "speed": { "type": "number", "exclusiveMinimum": 0 },
+        "voiceDescription": { "type": "string" },
+        "previews": { "type": "integer", "minimum": 1, "maximum": 4 },
+        "targetMs": { "type": "integer", "minimum": 1 },
+        "sourceAudio": { "$ref": "#/$defs/storageKey" },
+        "editOps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["op"],
+            "properties": {
+              "op": { "enum": ["emo", "rate", "pitch", "ins", "del", "sub", "pause"] },
+              "at": { "type": "number" },
+              "value": { "type": "string" }
+            }
+          }
+        },
+        "pronunciations": { "type": "object", "additionalProperties": { "type": "string" } },
+        "seed": { "type": "integer" },
+        "qualityCheck": { "type": "boolean" },
+        "output": { "$ref": "#/$defs/output" },
+        "watermark": { "const": "audioseal" }
+      }
+    },
+    "sfx": {
+      "type": "object",
+      "required": ["op", "model", "prompt", "seconds"],
+      "properties": {
+        "op": { "enum": ["sfx", "bed", "event_foley", "v2a"] },
+        "model": { "type": "string", "minLength": 1 },
+        "prompt": { "type": "string", "minLength": 1 },
+        "negative": { "type": "string" },
+        "seconds": { "type": "number", "exclusiveMinimum": 0, "maximum": 300 },
+        "variations": { "type": "integer", "minimum": 1, "maximum": 4 },
+        "loop": { "type": "boolean" },
+        "seeds": { "type": "array", "items": { "type": "integer" } },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["atMs", "prompt", "seconds"],
+            "properties": {
+              "atMs": { "type": "integer", "minimum": 0 },
+              "prompt": { "type": "string" },
+              "seconds": { "type": "number", "exclusiveMinimum": 0 }
+            }
+          }
+        },
+        "video": { "$ref": "#/$defs/storageKey" },
+        "qualityCheck": { "type": "boolean" },
+        "output": { "$ref": "#/$defs/output" },
+        "watermark": { "const": "audioseal" }
+      }
+    },
+    "train": {
+      "type": "object",
+      "required": ["model"],
+      "description": "VoxCPM2 LoRA (C6) / RVC per-character model (phase 3); shape not fixed by §21.3 yet.",
+      "properties": { "model": { "type": "string", "minLength": 1 } }
+    }
+  }
+}

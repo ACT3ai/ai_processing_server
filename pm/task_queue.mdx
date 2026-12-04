@@ -864,7 +864,7 @@ resource class.
 | `video_gen` | `act3.video_gen_open_source`, `act3.comfy_on_prem` (video graphs) | gpu_heavy |
 | `image_gen` | `act3.image_gen_open_source`, `act3.comfy_on_prem` (image graphs) | gpu |
 | `upscale` | `act3.upscale_open_source` | gpu_heavy |
-| `audio_tts` | `act3.tts_local` | cpu_or_gpu |
+| `audio_gen` | `act3.audio_gen_open_source` (voice + SFX + voice training; replaced `audio_tts` / `act3.tts_local`, 2026-12-04) | gpu |
 | `transcription` | `wtc.transcription` | cpu_or_gpu |
 | `vision_describe` | `wtc.ai_description` | gpu or vendor |
 | `ocr` | `wtc.ocr` | cpu |
@@ -1424,7 +1424,7 @@ callers:
   act3:
     enabled: true
     share: 70
-    accept: [video_gen, image_gen, upscale, assemble, transcode, render_3d, audio_tts, system]
+    accept: [video_gen, image_gen, upscale, assemble, transcode, render_3d, audio_gen, system]
     deny: []
   wtc:
     enabled: true
