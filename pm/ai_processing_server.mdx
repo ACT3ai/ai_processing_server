@@ -571,7 +571,7 @@ Server page can answer "why does B5090 not offer Blender?" without reading a log
 | `act3.video_merge` | ACT3 | `ffmpeg` | CPU, NVENC or VideoToolbox optional | scene and episode flash merges |
 | `act3.transcode` | ACT3 | `ffmpeg` | CPU | export formats, social exports |
 | `act3.blender_render` | ACT3 | `blender` | GPU preferred | shot video, set renders |
-| `act3.tts_local` | ACT3 | `python` | CPU or Apple | Kokoro voice lines |
+| `act3.audio_gen_open_source` | ACT3 | `oss_audio` | NVIDIA or Apple GPU (`gpu: required`); B5090, BMS, BPC opt in, off on BMTR / Nepal | open-source Gen AI audio: voice, SFX, voice training, through the resident worker act3-oss-audio (§8.1.4) |
 | `wtc.transcription` | WTC | `whisper` | Apple or NVIDIA, CPU fallback | video and audio to text (same runner as `act3.transcription`) |
 | `act3.transcription` | ACT3 | `whisper` | CPU, CUDA optional; BMS + BPC opt in, off on B5090 / BMTR / Nepal | dialogue clip → words with timestamps for script-line alignment (§8.1.1) |
 | `act3.layers_render` | ACT3 | `layers_render` | CPU (Apple or NVIDIA optional); BMS only | AI Video Layers shot render: act3-motion-video + act3-motion-audio (§8.1.2) |
@@ -704,6 +704,26 @@ When a job asks for AVIF renditions of a batch of stored images — implemented 
 `AvifBatchFromParams`, `AvifBackfillCommand` (service ~/BGit/act3/ai_processing_server/data/services/act3.avif_backfill.yaml;
 engine probe ~/BGit/act3/ai_processing_server/code/internal/hardware/detect.go · `engineProbes` "act3_avif_backfill";
 tests `avif_backfill_test.go`, `TestAvifBackfillRunReal` runs the real binary against a local GET/PUT server).
+
+#### 8.1.4 `act3.audio_gen_open_source` — the open-source audio runner (built 2026-12-04)
+
+Spec: ~/BGit/all/film/pm/subp/audio/gen_ai_audio/open_source/audio_gen_ai_open_source.mdx §21, §22, §68.2. Category
+`audio_gen` (replaces the never-built `audio_tts` / `act3.tts_local`, Kokoro).
+
+* Params: `{task_type | render_type: oss_audio_voice | oss_audio_sfx | oss_audio_train, model, properties: {§21.3}}`;
+  other keys (kind, quality, ...) ignored. Schema: `data/schemas/params/act3.audio_gen_open_source.v1.schema.json`.
+  Staged inputs by name (`reference_audio`, `source_audio`, `video`) are passed to the worker as absolute paths.
+* The runner runs no model. It calls the resident worker `act3-oss-audio` (FastAPI, `127.0.0.1:5310`,
+  `$ACT3_OSS_AUDIO_PORT` / `$ACT3_OSS_AUDIO_URL`, home `~/act3_render/oss_audio/`): health → POST /v1/jobs (job id = the
+  APS job id, idempotent) → GET every 1 s (stages and progress into the job log) → copy each output into the work dir.
+* Outputs: `audio_1 … audio_n` (`audio/wav`, RIFF/WAVE checked) and `json` (`act3.oss_audio_result.v1`: jobId, taskType,
+  model, modelRevision, gpuSeconds, device, qc, outputs[{name, sampleRate, channels, durationMs, seed}]).
+* Errors: worker `not_installed` → `infra` "… not installed …"; `limit` → `infra` "out of memory …"; `invalid_input`;
+  `content_policy`; `transient`; `fatal` → `internal`. Excluded models of §12 are refused in `Check` (compiled-in list).
+* Re-attachable: the worker writes into `<home>/jobs/<jobId>/out` (outside the work dir a restart deletes), so a
+  restarted controller re-POSTs and collects. Cancel sends DELETE (profile `oss_audio`, grace 10 s, no GPU wait).
+
+Implemented in: ~/BGit/act3/ai_processing_server/code/internal/runners/oss_audio.go `OSSAudio` (Check, Run, ossAudioRunOnce)
 
 ### 8.2 A service catalog file
 

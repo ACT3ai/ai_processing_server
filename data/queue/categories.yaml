@@ -1,0 +1,41 @@
+# Job categories (pm/task_queue.mdx §11.1): each category lists its services and its default resource class. A service
+# belongs to exactly one category. A new category is off on every machine until its owner accepts it per caller in
+# this_server.yaml (callers.<id>.accept, §11.2).
+# Not read by code yet: caller/category admission is build phase Q2 (pm/TO_DO.md). Until then this file is the reference
+# the docs and the ACT3 side point at; keep it in step with §11.1.
+schema_version: 1
+categories:
+  video_gen:
+    resource_class: gpu_heavy
+    services: [act3.video_gen_open_source, act3.video_regenerate_open_source]
+  image_gen:
+    resource_class: gpu
+    services: []                      # act3.image_gen_open_source: not built yet
+  upscale:
+    resource_class: gpu_heavy
+    services: [act3.upscale_open_source]
+  # Open-source Gen AI audio: voice + SFX + voice training (audio_gen_ai_open_source.mdx §21.1, §22).
+  # Replaces the old audio_tts / act3.tts_local entry (Kokoro), which was never built.
+  audio_gen:
+    resource_class: gpu
+    services: [act3.audio_gen_open_source]
+  transcription:
+    resource_class: cpu_or_gpu
+    services: [act3.transcription, wtc.transcription]
+  transcode:
+    resource_class: cpu
+    services: [act3.transcode, wtc.transcode]
+  assemble:
+    resource_class: cpu
+    services: [act3.video_merge]
+  render_3d:
+    resource_class: gpu
+    services: [act3.blender_render]
+  llm:
+    resource_class: gpu_or_unified
+    services: [act3.llm_batch]
+  system:
+    resource_class: any
+    services: [sys.self_test, sys.compute, sys.render_test]
+# Not placed in a category yet (owner decision): act3.layers_render, act3.avif_backfill, act3.comfy_on_prem (ComfyUI is
+# unwanted, CLAUDE.md 2026-11-06; pm/cancel.mdx §8 warning).

@@ -1,0 +1,25 @@
+schema_version: 1
+id: act3.audio_gen_open_source
+platform: act3
+title: "Open-source Gen AI audio on our own GPUs: voice (TTS, clone, design, VC), SFX/Foley/ambience, voice training"
+# Spec: ~/BGit/all/film/pm/subp/audio/gen_ai_audio/open_source/audio_gen_ai_open_source.mdx §21 (render task types
+# oss_audio_voice / oss_audio_sfx / oss_audio_train, properties, outputs), §22 (this service), §23 (servers), §68.2 (the
+# worker contract). Runner oss_audio: code/internal/runners/oss_audio.go. It runs no model itself: it posts the job to the
+# RESIDENT worker act3-oss-audio (Python FastAPI on 127.0.0.1:5310, $ACT3_OSS_AUDIO_PORT; home ~/act3_render/oss_audio/,
+# installed by the Ansible role act3_audio_oss), which keeps the models warm. So no engine binary is required here: the
+# runner checks the worker's /v1/health and its installed models per job (an absent model fails infra "not installed").
+# Params schema: data/schemas/params/act3.audio_gen_open_source.v1.schema.json. Outputs audio_1..audio_n (audio/wav) + json
+# (act3.oss_audio_result.v1). Excluded models (§12) are refused by the runner whatever the machine's models.deny says.
+# WHERE IT RUNS (§21.2, §23): opt-in on B5090 (under keep-free), BMS, BPC; never BMTR or the Nepal machines (services_off
+# in data/servers/known_servers.yaml).
+runner: oss_audio
+default_enabled: false
+requires:
+  gpu: required
+  compute: [cuda, metal]
+# vram_gb is the typical voice model lease (dots 7, Qwen3 6, VoxCPM2 7, MOSS-SFX 8; §21.5 has the per-model figures).
+resources_per_job: { cpu_cores: 4, ram_gb: 16, vram_gb: 8 }
+max_parallel_default: 2
+timeouts: { stage_inputs: 5m, run: 30m, upload: 10m }
+# production owns retries across servers (§27); a re-run here is idempotent by job id
+retry: { max_attempts: 1 }

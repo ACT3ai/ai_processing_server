@@ -334,6 +334,7 @@ Implemented in: `~/BGit/act3/ai_processing_server/code/internal/jobs/stop.go` �
 | `kandinsky_6` | `oss_video` | `render_kandinsky.py` | 20 s | yes | Watcher + `on_step`. |
 | `minimax_h3` | `oss_video` (oss_h3) | `render_h3_generate.py`: a private ComfyUI or the NVIDIA CLI as a child | 45 s | yes | Watcher → KeyboardInterrupt → `finally` stops the private server (terminate, then kill); exit 130, no ACT3_ERROR. |
 | `open_h3_regenerate` | `oss_regenerate` / act3.video_regenerate_open_source | `render_h3_regenerate.py` refine + finish steps, same children | 45 s | yes | As minimax_h3. |
+| `oss_audio` | `oss_audio` / act3.audio_gen_open_source | the resident worker act3-oss-audio (HTTP on 127.0.0.1), not a child process | 10 s | no | The runner sends `DELETE /v1/jobs/{id}` and waits up to the grace for the worker to report `cancelled`; the worker drops the request and keeps the model loaded. A controller stopping for a restart (not a cancel) leaves the worker job running for the next controller. |
 | `ffmpeg` | segment cut/join steps; `ffmpeg` runner (transcode, merge) | ffmpeg | 5 s | no | SIGINT makes ffmpeg finalise in < 1 s; output discarded. |
 | `fake` | any runner with APS_FAKE_MODELS=on | `fake_render.py` | 3 s | no | Watcher; `FAKE_IGNORE_STOP` ignores everything (tests the forced path). |
 
