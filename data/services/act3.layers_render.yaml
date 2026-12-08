@@ -12,16 +12,20 @@ title: "AI Video Layers shot render (act3-motion-video + act3-motion-audio + act
 # params.mode: shot (default, the whole shot) | picture (HTML + combine, no sound) | audio (the mixed WAV) | join
 # (act3-motion-join: inputs `picture` + `audio` → the finished MP4). act3_motion_join is needed only by mode join, so it is
 # checked per job (Check), not here.
-# WHERE IT RUNS (2026-11-19): the Mac Studio (BMS) only — services_on there; off everywhere else.
+# WHERE IT RUNS (2026-12-08, motion.mdx §41.5): the Mac Studio (BMS) and the 5090 PC (B5090), 3 at once on each;
+# off everywhere else. Before: BMS only, one at a time (2026-11-19).
 runner: layers_render
 default_enabled: false
 requires:
   engines: { act3_motion_video: "", act3_motion_audio: "", ffmpeg: ">=6.0", ffprobe: ">=6.0", node: "", chromium: "" }
   gpu: optional
   compute: [metal, cuda, none]
-# act3-motion-video uses every core it is given (rayon) plus Chromium pages: one shot at a time.
+# act3-motion-video uses every core it is given (rayon) plus Chromium pages, but one render leaves the Mac Studio ~60 %
+# idle (measured 2026-12-08: Chromium capture, then one FFmpeg encode at ~2.6 cores), so 3 run at once. The CPU / RAM
+# fit (cores x 0.8 / 8, RAM / 16) still caps a smaller box. Matches the planner's pool (ACT3 render catalog
+# task_types/layers_render.yaml `parallel: 3`) and the engine's media lane (ACT3_RENDER_MAX_CONCURRENT_MEDIA).
 resources_per_job: { cpu_cores: 8, ram_gb: 16 }
-max_parallel_default: 1
+max_parallel_default: 3
 # The runner also stops a wedged render at its own limit, scaled by output seconds and HTML layers (LayersTimeLimit,
 # at most 4 h); the job's timeout_seconds still wins when it is shorter.
 timeouts: { stage_inputs: 15m, run: 245m, upload: 15m }
