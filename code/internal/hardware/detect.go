@@ -336,12 +336,16 @@ func expandHome(p string) string {
 }
 
 // MotionBinDirs is where the act3-motion-video / act3-motion-audio binaries are looked for, in order:
-// $ACT3_MOTION_BIN_DIR, then the release build of the render_tasks workspace in the ~/BGit/all checkout (dev) or the
+// $ACT3_MOTION_BIN_DIR, then the release build of the render_tasks workspace in $ACT3_ALL_REPO (the all checkout the
+// render engine and act3-render-update use: D:\repos\all on the 5090 PC), the ~/BGit/all checkout (dev) or the
 // ~/repos/all checkout (render servers). this_server.yaml `engines.act3_motion_video` / `act3_motion_audio` override all.
 func MotionBinDirs() []string {
 	var out []string
 	if d := strings.TrimSpace(os.Getenv("ACT3_MOTION_BIN_DIR")); d != "" {
 		out = append(out, d)
+	}
+	if d := strings.TrimSpace(os.Getenv("ACT3_ALL_REPO")); d != "" {
+		out = append(out, filepath.Join(d, "film/code/render_tasks/target/release"))
 	}
 	return append(out, "~/BGit/all/film/code/render_tasks/target/release", "~/repos/all/film/code/render_tasks/target/release")
 }
@@ -367,8 +371,17 @@ func ChromiumCandidates() []string {
 	}
 	home, _ := os.UserHomeDir()
 	subs := []string{"chrome-headless-shell-mac-arm64/chrome-headless-shell", "chrome-headless-shell-mac-x64/chrome-headless-shell",
-		"chrome-headless-shell-linux64/chrome-headless-shell", "chrome-linux/headless_shell"}
-	for _, cache := range []string{filepath.Join(home, "Library/Caches/ms-playwright"), filepath.Join(home, ".cache/ms-playwright")} {
+		"chrome-headless-shell-linux64/chrome-headless-shell", "chrome-linux/headless_shell",
+		"chrome-headless-shell-win64/chrome-headless-shell.exe", "chrome-win/headless_shell.exe"}
+	caches := []string{}
+	if p := strings.TrimSpace(os.Getenv("PLAYWRIGHT_BROWSERS_PATH")); p != "" && p != "0" {
+		caches = append(caches, p)
+	}
+	caches = append(caches, filepath.Join(home, "Library/Caches/ms-playwright"), filepath.Join(home, ".cache/ms-playwright"))
+	if l := os.Getenv("LOCALAPPDATA"); l != "" { // Windows (the 5090 PC, motion.mdx §41.5)
+		caches = append(caches, filepath.Join(l, "ms-playwright"))
+	}
+	for _, cache := range caches {
 		dirs, _ := filepath.Glob(filepath.Join(cache, "chromium_headless_shell-*"))
 		sort.Sort(sort.Reverse(sort.StringSlice(dirs)))
 		for _, d := range dirs {
@@ -377,6 +390,14 @@ func ChromiumCandidates() []string {
 			}
 		}
 	}
-	return append(out, "/usr/bin/chromium", "/usr/bin/chromium-browser", "/Applications/Chromium.app/Contents/MacOS/Chromium",
+	out = append(out, "/usr/bin/chromium", "/usr/bin/chromium-browser", "/Applications/Chromium.app/Contents/MacOS/Chromium",
 		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+	for _, w := range [][2]string{{"ProgramFiles", "Google/Chrome/Application/chrome.exe"}, {"ProgramFiles(x86)", "Google/Chrome/Application/chrome.exe"},
+		{"LOCALAPPDATA", "Google/Chrome/Application/chrome.exe"}, {"ProgramFiles(x86)", "Microsoft/Edge/Application/msedge.exe"},
+		{"ProgramFiles", "Microsoft/Edge/Application/msedge.exe"}} {
+		if root := os.Getenv(w[0]); root != "" {
+			out = append(out, filepath.Join(root, w[1]))
+		}
+	}
+	return out
 }
