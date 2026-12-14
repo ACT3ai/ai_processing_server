@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -178,6 +179,42 @@ func ossAudioWorkerURL() (string, error) {
 		return "", jobs.Errf(jobs.KindInfra, "the open-source audio worker must be on loopback (127.0.0.1, localhost or ::1), got %q", h)
 	}
 	return raw, nil
+}
+
+// ossAudioUsesWSL: on Windows the resident worker runs inside WSL2 (B5090), so every path crossing the HTTP API is
+// turned into the path WSL sees (C:\x → /mnt/c/x) on the way in and back on the way out. Before 2026-12-14 Windows paths
+// went in as they were and the worker refused every job ("inputs.reference_audio must be an absolute path").
+// ACT3_OSS_AUDIO_WSL=0|1 overrides the guess (a native Windows worker, a test).
+var ossAudioUsesWSL = func() bool {
+	switch strings.TrimSpace(os.Getenv("ACT3_OSS_AUDIO_WSL")) {
+	case "1", "true", "yes":
+		return true
+	case "0", "false", "no":
+		return false
+	}
+	return runtime.GOOS == "windows"
+}
+
+// ossAudioWorkerPath: a path on this machine as the worker sees it.
+func ossAudioWorkerPath(p string) string {
+	if !ossAudioUsesWSL() {
+		return p
+	}
+	return wslPath(p)
+}
+
+// ossAudioHostPath: a path the worker reported, as this machine sees it (/mnt/d/x → D:\x under WSL). A WSL-only path
+// (/home/...) is returned as it is: the caller's Stat then reports the file gone.
+func ossAudioHostPath(p string) string {
+	if !ossAudioUsesWSL() || !strings.HasPrefix(p, "/mnt/") || len(p) < 6 {
+		return p
+	}
+	rest := p[len("/mnt/"):]
+	drive, tail, _ := strings.Cut(rest, "/")
+	if len(drive) != 1 {
+		return p
+	}
+	return strings.ToUpper(drive) + `:\` + strings.ReplaceAll(tail, "/", `\`)
 }
 
 // OSSAudioHome is the resident worker's home: $ACT3_OSS_AUDIO_HOME, else ~/act3_render/oss_audio.
@@ -438,7 +475,7 @@ func (OSSAudio) Run(ctx context.Context, job *jobs.Job, env Env, rep Reporter) (
 		if err != nil {
 			return nil, jobs.Wrap(jobs.KindInternal, err, "input path "+name)
 		}
-		inputs[name] = abs
+		inputs[name] = ossAudioWorkerPath(abs)
 	}
 	workerID := job.ID
 	if workerID == "" {
@@ -470,7 +507,7 @@ func ossAudioRunOnce(ctx context.Context, base, workerID string, p ossAudioJob, 
 	}
 	rep.Stage("submit")
 	body := map[string]any{"jobId": workerID, "taskType": p.TaskType, "properties": p.Properties, "inputs": inputs,
-		"outputDir": outDir}
+		"outputDir": ossAudioWorkerPath(outDir)}
 	if code, err := ossAudioCall(ctx, http.MethodPost, base+"/v1/jobs", body, nil); err != nil {
 		if ctx.Err() != nil {
 			return nil, false, context.Cause(ctx)
@@ -586,6 +623,10 @@ func ossAudioCollect(st ossAudioStatus, workerID string, p ossAudioJob, device s
 		name := fmt.Sprintf("audio_%d", n)
 		if o.Path == "" {
 			return nil, false, jobs.Errf(jobs.KindInternal, "the worker reported %s without a path", name)
+		}
+		o.Path = ossAudioHostPath(o.Path)
+		if o.NativePath != "" {
+			o.NativePath = ossAudioHostPath(o.NativePath)
 		}
 		if _, err := os.Stat(o.Path); err != nil {
 			return nil, true, jobs.Errf(jobs.KindTransient, "the worker's %s is gone (%s)", name, o.Path)
