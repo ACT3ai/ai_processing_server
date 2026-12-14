@@ -125,8 +125,12 @@ func (w *fakeAudioWorker) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 				if _, err := os.Stat(p); err != nil && w.polls[id] == 3 {
 					tinyWAV(w.t, p, 480*i)
 				}
-				outs = append(outs, map[string]any{"kind": "audio", "path": p, "sampleRate": 48000, "channels": 1,
-					"durationMs": 10 * i, "seed": 41 + i})
+				o := map[string]any{"kind": "audio", "path": p, "sampleRate": 48000, "channels": 1,
+					"durationMs": 10 * i, "seed": 41 + i}
+				if i == 1 { // a 24 kHz model's take the worker band-extended (#1071)
+					o["nativeSampleRate"], o["bandExtended"], o["bandExtender"] = 24000, true, "ap_bwe@fa3f46d2"
+				}
+				outs = append(outs, o)
 			}
 			st["state"], st["stage"], st["progress"] = "done", "encode", 1.0
 			st["outputs"] = outs
@@ -290,6 +294,17 @@ func TestOSSAudioRunSuccess(t *testing.T) {
 	o2 := outs[1].(map[string]any)
 	if o2["name"] != "audio_2" || o2["sampleRate"] != 48000.0 || o2["channels"] != 1.0 || o2["durationMs"] != 20.0 || o2["seed"] != 43.0 {
 		t.Errorf("audio_2 entry %v", o2)
+	}
+	// #1071: the band extension of a 24 kHz take reaches production; an output without it carries no band fields
+	o1 := outs[0].(map[string]any)
+	if o1["nativeSampleRate"] != 24000.0 || o1["bandExtended"] != true || o1["bandExtender"] != "ap_bwe@fa3f46d2" {
+		t.Errorf("audio_1 band fields %v", o1)
+	}
+	if _, has := o2["bandExtended"]; has {
+		t.Errorf("audio_2 has band fields it was never given: %v", o2)
+	}
+	if res.Outputs[0].Meta["bandExtended"] != true || res.Outputs[0].Meta["nativeSampleRate"] != 24000 {
+		t.Errorf("audio_1 meta %v", res.Outputs[0].Meta)
 	}
 	if d, ok := res.Data.(OSSAudioResult); !ok || d.JobID != "aj1" || len(d.Outputs) != 2 {
 		t.Errorf("Data %+v", res.Data)

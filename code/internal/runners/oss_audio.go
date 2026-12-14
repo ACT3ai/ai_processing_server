@@ -27,7 +27,8 @@ import (
 //
 //	GET    /v1/health          → {ok, version, installed:[{id,revision,licence}], loaded_models, device, vram_free_gb}
 //	POST   /v1/jobs            {jobId, taskType, properties, inputs:{name:absPath}, outputDir} → 202 {jobId} (idempotent)
-//	GET    /v1/jobs/{jobId}    → {state, stage, progress, outputs:[{kind,path,sampleRate,channels,durationMs,seed}], qc,
+//	GET    /v1/jobs/{jobId}    → {state, stage, progress, outputs:[{kind,path,sampleRate,channels,durationMs,seed,
+//	                              nativeSampleRate?,bandExtended?,bandExtender?,nativePath?}], qc,
 //	                              model, modelRevision, gpuSeconds, error:{kind,message}|null}
 //	DELETE /v1/jobs/{jobId}    → cancel the request (the model stays loaded)
 //
@@ -212,6 +213,13 @@ type ossAudioWorkerOutput struct {
 	Channels   int    `json:"channels"`
 	DurationMs int64  `json:"durationMs"`
 	Seed       *int64 `json:"seed"`
+	// The model's own rate and the band extension the worker did (a 24 kHz model's take lifted to a 48 kHz band by
+	// AP-BWE; ACT3ai/all #1071, spec audio_gen_ai_open_source.mdx "24 kHz models: band extension"). Absent from older
+	// workers; nativePath = the native-rate original the worker keeps as provenance on this server.
+	NativeSampleRate *int    `json:"nativeSampleRate"`
+	BandExtended     *bool   `json:"bandExtended"`
+	BandExtender     *string `json:"bandExtender"`
+	NativePath       string  `json:"nativePath"`
 }
 
 type ossAudioWorkerError struct {
@@ -231,13 +239,18 @@ type ossAudioStatus struct {
 	Error         *ossAudioWorkerError   `json:"error"`
 }
 
-// OSSAudioResultOutput is one audio output in the json output.
+// OSSAudioResultOutput is one audio output in the json output. The band fields (contract.ts OssAudioResult) are left
+// out when the worker did not report them, so production can tell "not extended" from "an older worker".
 type OSSAudioResultOutput struct {
-	Name       string `json:"name"`
-	SampleRate int    `json:"sampleRate"`
-	Channels   int    `json:"channels"`
-	DurationMs int64  `json:"durationMs"`
-	Seed       *int64 `json:"seed"`
+	Name             string  `json:"name"`
+	SampleRate       int     `json:"sampleRate"`
+	Channels         int     `json:"channels"`
+	DurationMs       int64   `json:"durationMs"`
+	Seed             *int64  `json:"seed"`
+	NativeSampleRate *int    `json:"nativeSampleRate,omitempty"`
+	BandExtended     *bool   `json:"bandExtended,omitempty"`
+	BandExtender     *string `json:"bandExtender,omitempty"`
+	NativePath       string  `json:"nativePath,omitempty"`
 }
 
 // OSSAudioResult is the `json` output and Result.Data: schema act3.oss_audio_result.v1 (the ACT3 web app reads it).
@@ -590,10 +603,20 @@ func ossAudioCollect(st ossAudioStatus, workerID string, p ossAudioJob, device s
 				return nil, false, jobs.Wrap(jobs.KindInfra, err, "copy "+name)
 			}
 		}
-		ro := OSSAudioResultOutput{Name: name, SampleRate: o.SampleRate, Channels: o.Channels, DurationMs: o.DurationMs, Seed: o.Seed}
+		ro := OSSAudioResultOutput{Name: name, SampleRate: o.SampleRate, Channels: o.Channels, DurationMs: o.DurationMs, Seed: o.Seed,
+			NativeSampleRate: o.NativeSampleRate, BandExtended: o.BandExtended, BandExtender: o.BandExtender, NativePath: o.NativePath}
 		result.Outputs = append(result.Outputs, ro)
-		outs = append(outs, jobs.Output{Name: name, Path: dst, ContentType: "audio/wav", Meta: map[string]any{
-			"sampleRate": o.SampleRate, "channels": o.Channels, "durationMs": o.DurationMs, "seed": o.Seed}})
+		meta := map[string]any{"sampleRate": o.SampleRate, "channels": o.Channels, "durationMs": o.DurationMs, "seed": o.Seed}
+		if o.NativeSampleRate != nil {
+			meta["nativeSampleRate"] = *o.NativeSampleRate
+		}
+		if o.BandExtended != nil {
+			meta["bandExtended"] = *o.BandExtended
+		}
+		if o.BandExtender != nil {
+			meta["bandExtender"] = *o.BandExtender
+		}
+		outs = append(outs, jobs.Output{Name: name, Path: dst, ContentType: "audio/wav", Meta: meta})
 	}
 	if n == 0 {
 		return nil, false, jobs.Errf(jobs.KindInternal, "the open-source audio worker finished with no audio output")
