@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -123,5 +124,17 @@ func TestPythonTasksHaveFaultHandler(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("seedvr2 env %v", task.Env)
+	}
+}
+
+// B5090 2026-12-14 (job ca2632c1): the SeedVR2 task names its success line, so a crash after it keeps the output.
+func TestSeedVR2NamesItsDoneLine(t *testing.T) {
+	task := seedvr2Task(upscaleParams{Quality: "standard", Width: 3840, Height: 2160}, "in.mp4", "out.mp4", "cuda")
+	re := regexp.MustCompile(task.DoneLine)
+	if !re.MatchString("[19:13:43.661] 🎉 All upscaling processes completed successfully in 699.80s") {
+		t.Fatalf("DoneLine %q does not match SeedVR2's success line", task.DoneLine)
+	}
+	if re.MatchString("[19:13:43.661] 🧹 Process 27804 terminating - VRAM will be automatically freed") {
+		t.Fatal("DoneLine matches the cleanup line, which is printed on failures too")
 	}
 }

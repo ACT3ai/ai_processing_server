@@ -121,6 +121,10 @@ type Task struct {
 	// post-process, each its own "batch k/n"): a line matching a phase moves the bar into it, and the pass's own count
 	// fills only its share. A one-step task's; Steps carry their own.
 	Phases []Phase `json:"phases,omitempty"`
+	// DoneLine (a one-step task's; Steps carry their own) is a regular expression for the line the tool prints only
+	// AFTER it has written and closed its output. A process that prints it and then dies on the way out keeps its
+	// output (see Step.DoneLine).
+	DoneLine string `json:"done_line,omitempty"`
 }
 
 // CancelSpec is the part of a render type's cancel profile the task host needs (runners/cancel.go).
@@ -230,6 +234,14 @@ type Step struct {
 	// GraceSeconds overrides the task's cancel grace for this step (an ffmpeg cut or join stops in a second).
 	GraceSeconds float64 `json:"grace_seconds,omitempty"`
 	Phases       []Phase `json:"phases,omitempty"` // as Task.Phases, for this step's process
+	// DoneLine: the line the tool prints only after its output is written and closed (SeedVR2's inference_cli.py:
+	// "All upscaling processes completed successfully", printed after video_writer.release()). When the process then
+	// exits non-zero ON ITS OWN (not cancelled, not timed out, not stopped by the RAM guard) and the output is there,
+	// the step counts as done: the exit was a crash on the way out (B5090 2026-12-14, job ca2632c1: segment 1 of a 4K
+	// upscale finished in 700 s, printed its success line, then python died with 0xc0000005 in torch's _ops.py at
+	// interpreter shutdown, and the finished segment was thrown away and rendered again). The whole task's output is
+	// still checked (frames, ExpectFrames) before the job counts as done.
+	DoneLine string `json:"done_line,omitempty"`
 }
 
 // steps returns the task as a list: Steps, or one step made of Argv.
@@ -237,7 +249,7 @@ func (t Task) steps() []Step {
 	if len(t.Steps) > 0 {
 		return t.Steps
 	}
-	return []Step{{Name: "task", Argv: t.Argv, Dir: t.Dir, Env: t.Env, Output: t.Output, Phases: t.Phases}}
+	return []Step{{Name: "task", Argv: t.Argv, Dir: t.Dir, Env: t.Env, Output: t.Output, Phases: t.Phases, DoneLine: t.DoneLine}}
 }
 
 // checkpoint is checkpoint/<n>.done: step n finished and wrote Bytes to its output, with this SHA-256. The output is
@@ -457,7 +469,9 @@ func host(dir string) error {
 	}
 	var before float64 // weight of the steps already done, for the overall progress fraction
 	cur := 0
-	var phases *phaseOf // the running step's
+	var phases *phaseOf       // the running step's
+	var doneRe *regexp.Regexp // the running step's DoneLine
+	var doneSeen bool         // the running step printed its DoneLine
 
 	tail := newTail(200) // verbose tools (SeedVR2) log a cleanup section and a banner after the error
 	var logMu sync.Mutex
@@ -468,6 +482,9 @@ func host(dir string) error {
 	line := func(s string) {
 		logMu.Lock()
 		fmt.Fprintln(logf, s)
+		if doneRe != nil && doneRe.MatchString(s) {
+			doneSeen = true
+		}
 		st := ParseStage(s)
 		own := st != "" || reOwn.MatchString(s)
 		ownsProgress = ownsProgress || own
@@ -526,6 +543,10 @@ func host(dir string) error {
 		logMu.Lock()
 		ownsProgress = false // each step is its own process: it earns (or not) the right to mute tqdm afresh
 		phases = newPhaseOf(st.Phases)
+		doneRe, doneSeen = nil, false
+		if st.DoneLine != "" {
+			doneRe, _ = regexp.Compile(st.DoneLine) // a bad pattern only turns the rescue off
+		}
 		logMu.Unlock()
 		if stepDone(dir, n, st, true) {
 			fmt.Fprintf(logf, "# step %d/%d %s: already done (checkpoint), skipped\n", n+1, len(steps), st.Name)
@@ -560,6 +581,18 @@ func host(dir string) error {
 			now := time.Now().UTC()
 			pr.Groups[started].EndedAt = &now
 			savePr()
+		}
+		logMu.Lock()
+		finished := doneSeen
+		logMu.Unlock()
+		if runErr != nil && ctx.Err() == nil && finished && !errors.Is(runErr, procs.ErrForcedKill) {
+			if fi, err := os.Stat(st.Output); err == nil && fi.Size() > 0 {
+				note := fmt.Sprintf("step %d/%d %s printed that it finished, then exited with an error (%v): a crash on the "+
+					"way out; its output %s (%d bytes) is kept", n+1, len(steps), st.Name, runErr, filepath.Base(st.Output), fi.Size())
+				fmt.Fprintf(logf, "# %s\n", note)
+				ev.add(Event{Type: "note", Note: note})
+				runErr = nil
+			}
 		}
 		if runErr != nil || ctx.Err() != nil {
 			break

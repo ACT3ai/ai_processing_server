@@ -207,8 +207,13 @@ func seedvr2Task(p upscaleParams, src, out, accel string) detachedTask {
 	// each pass prints its own "batch k/n"; at 4K decoding takes as long as upscaling
 	phases := []taskhost.Phase{{Match: `(?i)encod`, Weight: 0.05}, {Match: `(?i)upscal`, Weight: 0.45},
 		{Match: `(?i)decod`, Weight: 0.47}, {Match: `(?i)post-process`, Weight: 0.03}}
-	return detachedTask{Argv: argv, Dir: repo, Env: env, Output: out, Phases: phases, Cancel: ProfileSeedVR2}
+	return detachedTask{Argv: argv, Dir: repo, Env: env, Output: out, Phases: phases, Cancel: ProfileSeedVR2, DoneLine: SeedVR2DoneLine}
 }
+
+// SeedVR2DoneLine: inference_cli.py prints "All upscaling processes completed successfully in N s" only after the
+// video is written and its writer released; a crash after it (0xc0000005 in torch at interpreter shutdown, B5090
+// 2026-12-14) no longer throws the finished output away (taskhost.Step.DoneLine).
+const SeedVR2DoneLine = `processes completed successfully in [0-9.]+\s*s`
 
 // seedvr2Batch is the --batch_size (frames per temporal batch, 4n+1) for this job on this accelerator.
 func seedvr2Batch(p upscaleParams, accel string) int {

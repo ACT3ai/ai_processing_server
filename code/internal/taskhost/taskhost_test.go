@@ -425,3 +425,34 @@ func TestPhasesWeightOnePass(t *testing.T) {
 		t.Fatal("no phases: the step's own fraction")
 	}
 }
+
+// B5090 2026-12-14 (job ca2632c1): SeedVR2 wrote its segment, printed "All upscaling processes completed successfully",
+// then python died on the way out (0xc0000005 at interpreter shutdown). A step that printed its DoneLine and left its
+// output keeps it; without the line, or without the output, the failure stands.
+func TestDoneLineKeepsTheOutputOfACrashOnTheWayOut(t *testing.T) {
+	done := `processes completed successfully in [0-9.]+\s*s`
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out.mp4")
+	crash := `printf video > "` + out + `"; echo "All upscaling processes completed successfully in 699.80s"; exit 1`
+	Launch(selfHost(), dir, Task{JobID: "d1", Argv: []string{"/bin/sh", "-c", crash}, Output: out, DoneLine: done})
+	x, err := Watch(context.Background(), dir, nil)
+	if err != nil || x.Code != 0 || x.OutputBytes != 5 {
+		t.Fatalf("a finished step that crashed on the way out lost its output: %+v %v", x, err)
+	}
+
+	dir2 := t.TempDir()
+	out2 := filepath.Join(dir2, "out.mp4")
+	noLine := `printf video > "` + out2 + `"; exit 1`
+	Launch(selfHost(), dir2, Task{JobID: "d2", Argv: []string{"/bin/sh", "-c", noLine}, Output: out2, DoneLine: done})
+	if x, err := Watch(context.Background(), dir2, nil); err != nil || x.Code == 0 {
+		t.Fatalf("no done line: the failure must stand: %+v %v", x, err)
+	}
+
+	dir3 := t.TempDir()
+	out3 := filepath.Join(dir3, "out.mp4")
+	noOutput := `echo "All upscaling processes completed successfully in 1.00s"; exit 1`
+	Launch(selfHost(), dir3, Task{JobID: "d3", Argv: []string{"/bin/sh", "-c", noOutput}, Output: out3, DoneLine: done})
+	if x, err := Watch(context.Background(), dir3, nil); err != nil || x.Code == 0 {
+		t.Fatalf("no output: the failure must stand: %+v %v", x, err)
+	}
+}

@@ -97,6 +97,7 @@ type detachedTask struct {
 	Steps        []taskhost.Step  // instead of Argv: checkpointed steps, the last one writes Output (R8)
 	ExpectFrames int              // the output must have about this many frames (0: any number above zero)
 	Phases       []taskhost.Phase // one process's counted passes, weighted into one bar (SeedVR2)
+	DoneLine     string           // the line the tool prints only after its output is closed (taskhost.Step.DoneLine)
 	Cancel       CancelProfile    // how this render type is stopped (cancel.go, pm/cancel.mdx §8)
 }
 
@@ -327,7 +328,7 @@ func launch(job *jobs.Job, env Env, rep Reporter, dir string, build buildFunc) e
 	if timeout <= 0 || timeout > MaxTaskSeconds {
 		timeout = MaxTaskSeconds
 	}
-	task := taskhost.Task{JobID: job.ID, Snapshot: snap.Key, Argv: t.Argv, Dir: t.Dir, Env: t.Env, Output: t.Output, Phases: t.Phases,
+	task := taskhost.Task{JobID: job.ID, Snapshot: snap.Key, Argv: t.Argv, Dir: t.Dir, Env: t.Env, Output: t.Output, Phases: t.Phases, DoneLine: t.DoneLine,
 		GPU: env.Slot.GPU, TimeoutSeconds: timeout, Steps: t.Steps, ExpectFrames: t.ExpectFrames, MinFreeRAMGB: env.MinFreeRAMGB}
 	if t.Cancel.Name != "" {
 		task.Cancel = t.Cancel.spec()
