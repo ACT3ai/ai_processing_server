@@ -384,7 +384,8 @@ func (OSSAudio) Check(ctx context.Context, job *jobs.Job, _ Env) error {
 	if err != nil {
 		return err
 	}
-	h, err := ossAudioHealthCheck(ctx, base)
+	booted, _ := ossAudioHoldWSL() // the distro may be stopped (WSL idles it out): boot it and wait for the worker
+	h, err := ossAudioHealthWaitingForWSL(ctx, base, booted)
 	if err != nil {
 		return err
 	}
@@ -462,7 +463,11 @@ func (OSSAudio) Run(ctx context.Context, job *jobs.Job, env Env, rep Reporter) (
 		return nil, err
 	}
 	rep.Stage("check")
-	h, err := ossAudioHealthCheck(ctx, base)
+	booted, herr := ossAudioHoldWSL()
+	if herr != nil {
+		rep.Log("oss_audio: could not hold the WSL distro open: " + herr.Error())
+	}
+	h, err := ossAudioHealthWaitingForWSL(ctx, base, booted)
 	if err != nil {
 		return nil, err
 	}
@@ -526,6 +531,7 @@ func ossAudioRunOnce(ctx context.Context, base, workerID string, p ossAudioJob, 
 	tick := time.NewTicker(ossAudioPoll)
 	defer tick.Stop()
 	for {
+		_, _ = ossAudioHoldWSL() // a long job keeps the distro up (cheap: renews only past half the tail)
 		var cur ossAudioStatus
 		_, err := ossAudioCall(ctx, http.MethodGet, statusURL, nil, &cur)
 		if ctx.Err() != nil {
