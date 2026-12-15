@@ -34,17 +34,22 @@ func ossAudioWSLDistro() string {
 var ossAudioWSLHold struct {
 	sync.Mutex
 	until time.Time // the running holder's own end
-	start func(distro string, d time.Duration) error
+	gen   int       // which holder `until` belongs to (a holder that ends early clears only its own)
+	start func(distro string, d time.Duration, ended func()) error
 }
 
-// ossAudioStartWSLHolder starts a hidden `wsl.exe -d <distro> -- sleep <d>` and lets it run on its own.
-func ossAudioStartWSLHolder(distro string, d time.Duration) error {
+// ossAudioStartWSLHolder starts a hidden `wsl.exe -d <distro> -- sleep <d>` and lets it run on its own; ended runs
+// when it exits, early or not.
+func ossAudioStartWSLHolder(distro string, d time.Duration, ended func()) error {
 	cmd := exec.Command("wsl.exe", "-d", distro, "--", "sleep", fmt.Sprint(int(d.Seconds())))
 	hideWindow(cmd)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	go func() { _ = cmd.Wait() }()
+	go func() {
+		_ = cmd.Wait()
+		ended()
+	}()
 	return nil
 }
 
@@ -52,21 +57,39 @@ func ossAudioStartWSLHolder(distro string, d time.Duration) error {
 // covers more than half the tail. started = a new holder was started (the distro may have been down: wait for the
 // worker). A no-op off WSL.
 func ossAudioHoldWSL() (started bool, err error) {
+	return ossAudioHoldWSLForce(false)
+}
+
+// ossAudioHoldWSLForce is ossAudioHoldWSL that, with force, starts a new holder even while one should still be running:
+// the worker did not answer, so the distro may be down under a holder we think is alive.
+func ossAudioHoldWSLForce(force bool) (started bool, err error) {
 	if !ossAudioUsesWSL() {
 		return false, nil
 	}
 	ossAudioWSLHold.Lock()
 	defer ossAudioWSLHold.Unlock()
 	now := time.Now()
-	if ossAudioWSLHold.until.Sub(now) > ossAudioWSLTail/2 {
+	if !force && ossAudioWSLHold.until.Sub(now) > ossAudioWSLTail/2 {
 		return false, nil
 	}
 	start := ossAudioWSLHold.start
 	if start == nil {
 		start = ossAudioStartWSLHolder
 	}
+	ossAudioWSLHold.gen++
+	gen := ossAudioWSLHold.gen
+	// B5090 2026-12-15 00:25 / 01:27 UTC: a holder that ended early (WSL restarted, the sleep killed) left `until` in
+	// the future, so no new holder was started, nobody waited for the worker, and three tries failed "actively
+	// refused" within 10 s. A holder that ends now clears its own `until`, and the next job boots the distro again.
+	ended := func() {
+		ossAudioWSLHold.Lock()
+		defer ossAudioWSLHold.Unlock()
+		if ossAudioWSLHold.gen == gen {
+			ossAudioWSLHold.until = time.Time{}
+		}
+	}
 	// a little over the tail: the next renewal starts the next holder before this one ends
-	if err := start(ossAudioWSLDistro(), ossAudioWSLTail+time.Minute); err != nil {
+	if err := start(ossAudioWSLDistro(), ossAudioWSLTail+time.Minute, ended); err != nil {
 		return false, err
 	}
 	ossAudioWSLHold.until = now.Add(ossAudioWSLTail + time.Minute)
@@ -77,9 +100,24 @@ func ossAudioHoldWSL() (started bool, err error) {
 // ossAudioWSLBoot for the worker's service to come up instead of failing the job at once.
 var ossAudioWSLBoot = 90 * time.Second
 
+// ossAudioWSLPoll: how often the worker's health is asked while it boots.
+var ossAudioWSLPoll = 3 * time.Second
+
+// Under WSL a worker that does not answer is waited for even when no holder was just started: the distro (or the
+// act3-oss-audio service in it) may be stopped or restarting under a holder we think is alive, so a new holder is
+// started and the worker gets the same boot window. Before 2026-12-15 that case failed each try at once ("actively
+// refused") and the job used up its three tries in 10 s on B5090.
 func ossAudioHealthWaitingForWSL(ctx context.Context, base string, booted bool) (ossAudioHealth, error) {
 	h, err := ossAudioHealthCheck(ctx, base)
-	if err == nil || !booted {
+	if err == nil {
+		return h, nil
+	}
+	if !booted && ossAudioUsesWSL() {
+		if _, herr := ossAudioHoldWSLForce(true); herr == nil {
+			booted = true
+		}
+	}
+	if !booted {
 		return h, err
 	}
 	deadline := time.Now().Add(ossAudioWSLBoot)
@@ -87,7 +125,7 @@ func ossAudioHealthWaitingForWSL(ctx context.Context, base string, booted bool) 
 		select {
 		case <-ctx.Done():
 			return h, err
-		case <-time.After(3 * time.Second):
+		case <-time.After(ossAudioWSLPoll):
 		}
 		if h, err = ossAudioHealthCheck(ctx, base); err == nil {
 			return h, nil

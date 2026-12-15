@@ -1,6 +1,10 @@
 package runners
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -33,7 +37,7 @@ func TestOSSAudioHoldWSLRenewsOnlyPastHalfTheTail(t *testing.T) {
 	var calls []string
 	ossAudioWSLHold.Lock()
 	ossAudioWSLHold.until = time.Time{}
-	ossAudioWSLHold.start = func(distro string, d time.Duration) error {
+	ossAudioWSLHold.start = func(distro string, d time.Duration, _ func()) error {
 		calls = append(calls, distro+" "+d.String())
 		return nil
 	}
@@ -66,5 +70,84 @@ func TestOSSAudioHoldWSLRenewsOnlyPastHalfTheTail(t *testing.T) {
 	ossAudioWSLHold.Unlock()
 	if started, _ := ossAudioHoldWSL(); started || len(calls) != 2 {
 		t.Fatal("no WSL: no holder")
+	}
+}
+
+// stubWSLHolder swaps in a fake holder starter for one test and keeps each start's `ended` callback.
+func stubWSLHolder(t *testing.T) (calls *[]string, ends *[]func()) {
+	t.Helper()
+	t.Setenv("ACT3_OSS_AUDIO_WSL", "1")
+	t.Setenv("ACT3_OSS_AUDIO_WSL_DISTRO", "Test-Distro")
+	var c []string
+	var e []func()
+	ossAudioWSLHold.Lock()
+	ossAudioWSLHold.until = time.Time{}
+	ossAudioWSLHold.start = func(distro string, d time.Duration, ended func()) error {
+		c = append(c, distro)
+		e = append(e, ended)
+		return nil
+	}
+	ossAudioWSLHold.Unlock()
+	t.Cleanup(func() {
+		ossAudioWSLHold.Lock()
+		ossAudioWSLHold.start = nil
+		ossAudioWSLHold.until = time.Time{}
+		ossAudioWSLHold.Unlock()
+	})
+	return &c, &e
+}
+
+// B5090 2026-12-15 00:25 / 01:27 UTC: the holder ended early, `until` still said "held", so no job booted the distro.
+func TestOSSAudioHolderThatEndsEarlyIsReplaced(t *testing.T) {
+	calls, ends := stubWSLHolder(t)
+	if started, _ := ossAudioHoldWSL(); !started {
+		t.Fatal("first hold must start a holder")
+	}
+	(*ends)[0]() // the wsl.exe sleep died
+	if started, _ := ossAudioHoldWSL(); !started {
+		t.Fatal("after the holder ended early the next hold must start a new one")
+	}
+	// an OLD holder ending must not clear the new holder's time
+	(*ends)[0]()
+	if started, _ := ossAudioHoldWSL(); started {
+		t.Fatal("a stale holder's end cleared the live holder")
+	}
+	if len(*calls) != 2 {
+		t.Fatalf("calls: %v", *calls)
+	}
+}
+
+// A worker that refuses while a holder is believed alive is waited for (a new holder, the boot window) instead of
+// failing the try at once.
+func TestOSSAudioHealthWaitsUnderWSLEvenWithoutBoot(t *testing.T) {
+	calls, _ := stubWSLHolder(t)
+	if _, err := ossAudioHoldWSL(); err != nil {
+		t.Fatal(err)
+	}
+	var asks int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&asks, 1) < 3 {
+			http.Error(w, "booting", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	oldBoot, oldPoll := ossAudioWSLBoot, ossAudioWSLPoll
+	ossAudioWSLBoot, ossAudioWSLPoll = 5*time.Second, 10*time.Millisecond
+	defer func() { ossAudioWSLBoot, ossAudioWSLPoll = oldBoot, oldPoll }()
+
+	if _, err := ossAudioHealthWaitingForWSL(context.Background(), srv.URL, false); err != nil {
+		t.Fatalf("the worker came up within the boot window: %v", err)
+	}
+	if len(*calls) != 2 {
+		t.Fatalf("a refused worker must start a new holder: %v", *calls)
+	}
+
+	// off WSL nothing waits: a refusal is the answer
+	t.Setenv("ACT3_OSS_AUDIO_WSL", "0")
+	atomic.StoreInt32(&asks, 0)
+	if _, err := ossAudioHealthWaitingForWSL(context.Background(), srv.URL, false); err == nil {
+		t.Fatal("off WSL the first refusal must fail")
 	}
 }
