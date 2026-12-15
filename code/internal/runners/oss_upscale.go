@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ACT3ai/ai_processing_server/internal/hardware"
 	"github.com/ACT3ai/ai_processing_server/internal/jobs"
 	"github.com/ACT3ai/ai_processing_server/internal/snapshot"
 	"github.com/ACT3ai/ai_processing_server/internal/taskhost"
@@ -146,12 +147,18 @@ func (OSSUpscale) Run(ctx context.Context, job *jobs.Job, env Env, rep Reporter)
 			one = func(in, o string) detachedTask { t, _ := fakeTask(snap, o, in, "", p.Width, p.Height); return t }
 		}
 		ff, fp := enginePath(env, "ffmpeg"), enginePath(env, "ffprobe")
-		steps, frames, err := segmentedSteps(ff, fp, src, out, segmentSeconds(p.SegmentSeconds, p.Width, p.Height), seedvr2Batch(p, accel), one)
+		maxFrames := 0
+		if p.SegmentSeconds == nil { // a job's own segment_seconds is taken as given
+			if _, total, ok := hardware.FreeRAM(); ok {
+				maxFrames = segmentFramesCap(total, p.Width, p.Height)
+			}
+		}
+		steps, frames, err := segmentedSteps(ff, fp, src, out, segmentSeconds(p.SegmentSeconds, p.Width, p.Height), maxFrames, seedvr2Batch(p, accel), one)
 		if err != nil {
 			rep.Log("not segmenting this upscale (" + err.Error() + "); it runs as one step")
 		}
 		if len(steps) > 0 {
-			rep.Log(fmt.Sprintf("upscale cut into %d checkpointed segments", (len(steps)-1)/2))
+			rep.Log(fmt.Sprintf("upscale cut into %d checkpointed segments (at most %d frames each for this machine's RAM; 0 = no cap)", (len(steps)-1)/2, maxFrames))
 			// The join must hold every source frame: a lost segment fails validation instead of shipping short.
 			return detachedTask{Steps: steps, Output: out, ExpectFrames: frames, Cancel: one(src, out).Cancel}, nil
 		}

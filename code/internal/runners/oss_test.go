@@ -558,3 +558,37 @@ func TestLastLineSkipsNativeStackFrames(t *testing.T) {
 		t.Fatalf("lastLine = %q", l)
 	}
 }
+
+// The RAM cap on a SeedVR2 segment (B5090 2026-12-14, job ca2632c1: a 180-frame 4K segment ran a 128 GB machine
+// under the RAM floor at "Output assembled").
+func TestSegmentFramesCapForTheMachinesRAM(t *testing.T) {
+	t.Setenv("APS_UPSCALE_SEGMENT_RAM_SHARE", "")
+	// B5090: 127.4 GB, 4K (3840x2158): 117 frames; rounded down to SeedVR2 3B's 4K CUDA batch of 9 = 117
+	c := segmentFramesCap(127.4, 3840, 2158)
+	if c < 100 || c > 130 {
+		t.Fatalf("4K on 127.4 GB: %d frames", c)
+	}
+	if got := capSegmentFrames(180, c, 9); got%9 != 0 || got >= 180 || got < 99 {
+		t.Fatalf("capped 4K segment %d", got)
+	}
+	// the Mac Studio (512 GB) keeps the pixel budget's 180 frames at 4K
+	if got := capSegmentFrames(180, segmentFramesCap(512, 3840, 2158), 21); got != 180 {
+		t.Fatalf("Mac Studio 4K segment %d", got)
+	}
+	// never under one batch, no cap without a RAM reading, a share of 0 turns it off
+	if got := capSegmentFrames(180, 3, 9); got != 9 {
+		t.Fatalf("floor %d", got)
+	}
+	if segmentFramesCap(0, 3840, 2160) != 0 || capSegmentFrames(180, 0, 9) != 180 {
+		t.Fatal("no RAM reading must mean no cap")
+	}
+	t.Setenv("APS_UPSCALE_SEGMENT_RAM_SHARE", "0")
+	if segmentFramesCap(127.4, 3840, 2158) != 0 {
+		t.Fatal("share 0 must turn the cap off")
+	}
+	// a 30 s 4K source on B5090 now plans segments of the capped size
+	plan := planSegments(722, capSegmentFrames(180, c, 9), 9)
+	if len(plan) < 6 || plan[0][1]-plan[0][0] > 126 {
+		t.Fatalf("plan %v", plan)
+	}
+}

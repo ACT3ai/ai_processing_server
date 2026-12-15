@@ -93,6 +93,11 @@ var (
 	MemoryStrikes = 2
 	// freeRAM is hardware.FreeRAM; tests replace it.
 	freeRAM = hardware.FreeRAM
+	// processMemory is hardware.ProcessMemory; tests replace it.
+	processMemory = hardware.ProcessMemory
+	// MemoryWatchEvery: once free RAM is under twice the floor, the guard records who holds the RAM at most this
+	// often (ps / Win32_Process), so when it does stop the task its sentence names the holders (B5090 2026-12-14).
+	MemoryWatchEvery = 20 * time.Second
 )
 
 // Task is task.json: everything the task host needs. Paths are absolute.
@@ -514,6 +519,27 @@ func host(dir string) error {
 		tick := time.NewTicker(MemoryPoll)
 		defer tick.Stop()
 		strikes := 0
+		// who held the RAM, read while free RAM was already low (under twice the floor); taken in the background so
+		// the guard's one-second beat never waits on a process listing, and the stop itself is never delayed
+		var holdersMu sync.Mutex
+		var holders string
+		var holdersAt time.Time
+		var watching chan struct{} // non-nil while a listing runs; closed when it ends
+		watch := func(free float64, end chan struct{}) {
+			defer close(end)
+			ps, ok := processMemory()
+			holdersMu.Lock()
+			defer holdersMu.Unlock()
+			watching = nil
+			if !ok {
+				return
+			}
+			holders = hardware.SplitMemory(ps, os.Getpid(), 5).String()
+			holdersAt = time.Now()
+			logMu.Lock()
+			fmt.Fprintf(logf, "# memory: %.1f GB free; %s\n", free, holders)
+			logMu.Unlock()
+		}
 		for {
 			select {
 			case <-done:
@@ -522,6 +548,14 @@ func host(dir string) error {
 			}
 			free, total, ok := freeRAM()
 			floor := ramFloor(t.MinFreeRAMGB, total)
+			if ok && free < 2*floor {
+				holdersMu.Lock()
+				if watching == nil && time.Since(holdersAt) >= MemoryWatchEvery {
+					watching = make(chan struct{})
+					go watch(free, watching)
+				}
+				holdersMu.Unlock()
+			}
 			if !ok || free >= floor {
 				strikes = 0
 				continue
@@ -531,6 +565,20 @@ func host(dir string) error {
 			}
 			lowMemory = fmt.Sprintf("out of memory: the machine had %.1f GB of RAM free, under the %.1f GB floor "+
 				"(limits.ram_floor_gb), so the render was stopped to keep the machine up", free, floor)
+			holdersMu.Lock()
+			if w := watching; w != nil && holders == "" {
+				// the listing started a beat ago with the first low reading: give it one more second, never longer
+				holdersMu.Unlock()
+				select {
+				case <-w:
+				case <-time.After(time.Second):
+				}
+				holdersMu.Lock()
+			}
+			if holders != "" {
+				lowMemory += fmt.Sprintf("; %s (%ds before the stop)", holders, int(time.Since(holdersAt).Seconds()))
+			}
+			holdersMu.Unlock()
 			line("ACT3_ERROR infra: " + lowMemory)
 			cancel(fmt.Errorf("%w: %s", procs.ErrKillNow, lowMemory))
 			return
