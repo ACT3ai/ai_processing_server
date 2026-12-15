@@ -33,6 +33,32 @@ const DefaultSegmentSeconds = 30
 // assembled in RAM: a 30 s clip upscaled to 4K as one segment ran the 5090 out of memory (2026-11-07).
 const segmentPixels = 1920 * 1080
 
+// A segment is also capped by the machine's RAM (B5090 2026-12-14, job ca2632c1): the 30 s-at-1080p pixel budget gave
+// a 4K segment of 180 frames (7.5 s), and SeedVR2 holds a whole segment at the target size in host RAM several times
+// over (the input resized to the target, the decoded batches, the assembled output, the LAB colour pass). On a 128 GB
+// machine that peaked past the RAM floor right at "Output assembled: 180 frames", and the task host stopped it after
+// 24 minutes (it had passed the 64 GB start gate). The cap gives one segment's frames segmentRAMShare of the machine's
+// RAM at hostBytesPerOutputPixel each: 4K on 128 GB = 117 frames (4.9 s, one more model load per segment, ~1-3% at 4K,
+// seedvr2.mdx §20); on the 512 GB Mac Studio the pixel budget stays the smaller one, so nothing changes there.
+// $APS_UPSCALE_SEGMENT_RAM_SHARE overrides the share (0 turns the cap off); a job's own segment_seconds is never capped.
+const (
+	segmentRAMShare         = 0.25
+	hostBytesPerOutputPixel = 36 // 3 channels x float32 x 3 full-size copies of the segment
+)
+
+// segmentFramesCap is the most output frames one segment may hold on a machine with totalGB of RAM (0 = no cap).
+func segmentFramesCap(totalGB float64, width, height int) int {
+	share := segmentRAMShare
+	if v, err := strconv.ParseFloat(os.Getenv("APS_UPSCALE_SEGMENT_RAM_SHARE"), 64); err == nil {
+		share = v
+	}
+	px := float64(width) * float64(height)
+	if share <= 0 || totalGB <= 0 || px <= 0 {
+		return 0
+	}
+	return max(1, int(totalGB*(1<<30)*share/(px*hostBytesPerOutputPixel)))
+}
+
 // videoFrames is what segmenting needs from the source.
 type videoFrames struct {
 	FPS    float64
@@ -138,7 +164,8 @@ type upscaleOne func(src, out string) detachedTask
 // segmentedSteps turns one upscale into cut → upscale per segment, then a join that writes out. It returns nil
 // steps when the source is short enough to run as one step (or cannot be probed): the caller then runs it whole.
 // frames is the source's frame count when it was probed (the joined output must have as many).
-func segmentedSteps(ffmpeg, ffprobe, src, out string, segSeconds float64, batch int, one upscaleOne) (steps []taskhost.Step, frames int, err error) {
+// maxFrames (segmentFramesCap; 0 = none) caps a segment, rounded down to whole batches.
+func segmentedSteps(ffmpeg, ffprobe, src, out string, segSeconds float64, maxFrames, batch int, one upscaleOne) (steps []taskhost.Step, frames int, err error) {
 	if ffmpeg == "" || ffprobe == "" || segSeconds <= 0 {
 		return nil, 0, nil
 	}
@@ -146,7 +173,7 @@ func segmentedSteps(ffmpeg, ffprobe, src, out string, segSeconds float64, batch 
 	if err != nil {
 		return nil, 0, err
 	}
-	plan := planSegments(vf.Frames, int(math.Round(segSeconds*vf.FPS)), batch)
+	plan := planSegments(vf.Frames, capSegmentFrames(int(math.Round(segSeconds*vf.FPS)), maxFrames, batch), batch)
 	if len(plan) < 2 {
 		return nil, vf.Frames, nil
 	}
@@ -178,4 +205,13 @@ func segmentedSteps(ffmpeg, ffprobe, src, out string, segSeconds float64, batch 
 		Argv: []string{ffmpeg, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy",
 			"-movflags", "+faststart", out}})
 	return steps, vf.Frames, nil
+}
+
+// capSegmentFrames is segFrames, or maxFrames rounded down to whole batches (at least one) when that is smaller.
+func capSegmentFrames(segFrames, maxFrames, batch int) int {
+	if maxFrames <= 0 {
+		return segFrames
+	}
+	batch = max(batch, 1)
+	return min(segFrames, max(batch, maxFrames/batch*batch))
 }

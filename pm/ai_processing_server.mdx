@@ -414,11 +414,17 @@ local_api:
 booking, or another program can take the RAM. So every task host runs a low-memory guard (2026-11-04, after a Wan
 render froze the 5090 and needed a reboot): it reads the machine's free RAM every second, and after two readings under
 `ram_floor_gb` it kills the task tree at once and fails the job `infra` with "out of memory", which ACT3 re-plans as
-`limit`. Task processes also run at lowered CPU priority (below normal on Windows, nice 10 elsewhere), so the desktop
+`limit`. Its sentence names who held the RAM (2026-12-15, after B5090 job ca2632c1 was stopped with "3.5 GB free"
+and nobody could say by what): once free RAM is under twice the floor the guard lists every process's resident memory
+in the background (`ps`, or `Win32_Process` on Windows, where the WSL2 VM shows as `vmmem` / `vmmemWSL`), at most every
+20 s, writes a `# memory:` line to the task log, and on a stop appends "this render held X GB, other programs Y GB (the
+five biggest by name), held mostly by this render | by other programs". The render agent re-plans "held mostly by other
+programs" as `transient` (the machine was busy, the job is not too big). Task processes also run at lowered CPU priority (below normal on Windows, nice 10 elsewhere), so the desktop
 and the server stay responsive while a render runs. Our CUDA scripts cap PyTorch at 95% of the card: Windows' driver
 otherwise spills an overflow into system RAM (Sysmem Fallback) instead of failing.
 `~/BGit/act3/ai_processing_server/code/internal/taskhost/taskhost.go` — `host` (the guard), `ramFloor`
 `~/BGit/act3/ai_processing_server/code/internal/hardware/freeram.go` — `FreeRAM`
+`~/BGit/act3/ai_processing_server/code/internal/hardware/procmem.go` — `ProcessMemory`, `SplitMemory`
 
 Paths may start with `~`; the loader expands it. Credentials are **referenced, never inlined**: the file holds paths to
 files under `~/BGit/act3/act3ai-credentials/` or `~/.credentials/`, and `init` writes those paths with a comment telling

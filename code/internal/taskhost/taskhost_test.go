@@ -160,6 +160,11 @@ func TestLowMemoryStopsTheRender(t *testing.T) {
 	if _, err := os.Stat(tk.Output); err == nil {
 		t.Fatal("a stopped task wrote its output")
 	}
+	// who held the RAM is read in the background once free RAM is low; when it was ready in time it is in the sentence
+	t.Logf("guard: %s", x.Error)
+	if strings.Contains(x.Error, "this render held") && !strings.Contains(x.Error, "held mostly by") {
+		t.Fatalf("holders without a verdict: %s", x.Error)
+	}
 	if f := ramFloor(0, 128); f != 6.4 || ramFloor(0, 16) != 4 || ramFloor(10, 128) != 10 {
 		t.Fatalf("floors: %g", f)
 	}
