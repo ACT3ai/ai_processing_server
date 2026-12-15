@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -149,5 +150,22 @@ func TestOSSAudioHealthWaitsUnderWSLEvenWithoutBoot(t *testing.T) {
 	atomic.StoreInt32(&asks, 0)
 	if _, err := ossAudioHealthWaitingForWSL(context.Background(), srv.URL, false); err == nil {
 		t.Fatal("off WSL the first refusal must fail")
+	}
+}
+
+// B5090 2026-12-15: the holder opens its session as the worker's user, so that user's systemd manager (and the
+// act3-oss-audio unit) starts with the distro even where linger is off.
+func TestOSSAudioWSLHolderRunsAsTheWorkerUser(t *testing.T) {
+	t.Setenv("ACT3_OSS_AUDIO_WSL_USER", "")
+	if got := ossAudioWSLUser(); got != "act3" {
+		t.Fatalf("default worker user = %q, want act3", got)
+	}
+	t.Setenv("ACT3_OSS_AUDIO_WSL_USER", "audio")
+	if got := ossAudioWSLUser(); got != "audio" {
+		t.Fatalf("worker user = %q, want audio", got)
+	}
+	got := strings.Join(ossAudioWSLHolderArgs("Ubuntu-24.04", "act3", 21*time.Minute), " ")
+	if want := "-d Ubuntu-24.04 -u act3 -- sleep 1260"; got != want {
+		t.Fatalf("holder args = %q, want %q", got, want)
 	}
 }

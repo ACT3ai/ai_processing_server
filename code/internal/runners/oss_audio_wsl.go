@@ -31,6 +31,27 @@ func ossAudioWSLDistro() string {
 	return magi2Distro()
 }
 
+// ossAudioWSLUser: the user the worker's systemd --user unit runs as (ACT3_OSS_AUDIO_WSL_USER, else act3, the MAGI-2 user).
+// The holder's session is opened as that user: a user's systemd manager (and so act3-oss-audio, WantedBy=default.target)
+// runs only while the user has a session unless lingering is on. B5090 2026-12-15 00:25 / 01:27 UTC: holders opened as
+// the distro's default user booted the distro but never the act3 unit, and every try waited 90 s on "actively refused".
+// The installer now also turns linger on (install_audio_oss.sh); the holder's user covers a box installed before that.
+func ossAudioWSLUser() string {
+	if u := strings.TrimSpace(os.Getenv("ACT3_OSS_AUDIO_WSL_USER")); u != "" {
+		return u
+	}
+	return "act3"
+}
+
+// ossAudioWSLHolderArgs: wsl.exe's arguments for a holder session of d.
+func ossAudioWSLHolderArgs(distro, user string, d time.Duration) []string {
+	args := []string{"-d", distro}
+	if user != "" {
+		args = append(args, "-u", user)
+	}
+	return append(args, "--", "sleep", fmt.Sprint(int(d.Seconds())))
+}
+
 var ossAudioWSLHold struct {
 	sync.Mutex
 	until time.Time // the running holder's own end
@@ -38,10 +59,10 @@ var ossAudioWSLHold struct {
 	start func(distro string, d time.Duration, ended func()) error
 }
 
-// ossAudioStartWSLHolder starts a hidden `wsl.exe -d <distro> -- sleep <d>` and lets it run on its own; ended runs
+// ossAudioStartWSLHolder starts a hidden `wsl.exe -d <distro> -u <worker user> -- sleep <d>` and lets it run on its own; ended runs
 // when it exits, early or not.
 func ossAudioStartWSLHolder(distro string, d time.Duration, ended func()) error {
-	cmd := exec.Command("wsl.exe", "-d", distro, "--", "sleep", fmt.Sprint(int(d.Seconds())))
+	cmd := exec.Command("wsl.exe", ossAudioWSLHolderArgs(distro, ossAudioWSLUser(), d)...)
 	hideWindow(cmd)
 	if err := cmd.Start(); err != nil {
 		return err
