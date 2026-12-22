@@ -1,0 +1,23 @@
+schema_version: 1
+id: act3.nsfw_check
+platform: act3
+title: "NSFW picture scan of ACT3 uploads (GET each picture, scan it with the local jfksocial-nsfw-detect service, mode full)"
+# runner nsfw_check (code/internal/runners/nsfw_check.go). Spec: ~/BGit/all/film/pm/subp/nsfw/image/image_nsfw_scanner.mdx
+# §10 and §24.7-§24.11 (issue ACT3ai/all#1290). Params: the manifest's nsfwBatch (act3.nsfw_check_batch.v1, 1-20
+# pictures with presigned GETs); output nsfw_batch (act3.nsfw_check_batch_result.v1), read by appsrv into
+# content_scan_report.
+# The models live in the scanner service's own process (Docker, ACT3ai/jfksocial-nsfw-detect) on this same machine,
+# called only on loopback: APS_NSFW_SCANNER_URL (default http://127.0.0.1:8001, then :8000) with the bearer token
+# APS_NSFW_SCANNER_TOKEN (the service's API_TOKEN). That service keeps CLIP + NudeNet loaded, so its graphics memory is
+# always in use: reserve it in this machine's limits (§24.7), this job itself holds little.
+# WHERE IT RUNS: BPC first (services_on). Never the B5090 (reserved for Gen AI video). Nepal and the Mac Studio only
+# after Bryan decides (spec §23 D6).
+runner: nsfw_check
+default_enabled: false
+requires:
+  gpu: none
+resources_per_job: { cpu_cores: 2, ram_gb: 2 }
+max_parallel_default: 1
+# 20 pictures at ~1-3 s each plus downloads: well under 5 min; 30 min leaves room for a cold model load.
+timeouts: { stage_inputs: 1m, run: 30m, upload: 5m }
+retry: { max_attempts: 1 }
