@@ -1,0 +1,25 @@
+schema_version: 1
+id: act3.nsfw_check_video
+platform: act3
+title: "NSFW video scan of ACT3 uploads (GET one video, scan every model on every sampled frame with the local jfksocial-nsfw-detect service, mode full)"
+# runner nsfw_check (code/internal/runners/nsfw_check_video.go). Spec: ~/BGit/all/film/pm/subp/nsfw/video/video_nsfw_scanner.mdx
+# §10, §21.1, §27 (issue ACT3ai/all#1290). Its own service so a long video never holds a picture's slot (§27.1).
+# Params: the manifest's nsfwVideo (act3.nsfw_check_video.v1, ONE video with a presigned GET); output nsfw_video
+# (act3.nsfw_check_video_result.v1: coverage + one report per frame model with a per-second timeline and flagged
+# ranges), read by appsrv. Contract: ~/BGit/all/film/code/render_tasks/nsfw_check/contract/nsfw_check_video.v1.examples.json.
+# The runner downloads to disk (cap 5 GB, the scanner's own limit; refused before the download when the disk cannot
+# hold it plus 2 GB), hands the file to the scanner on loopback (POST /detect/video?mode=full, async) and polls
+# GET /jobs/{id}, reporting "read 12:40 of 41:10". Same scanner address and token as act3.nsfw_check.
+# WHERE IT RUNS: BPC first, like the pictures. Never the B5090. Nepal and the Mac Studio only after Bryan decides.
+runner: nsfw_check
+default_enabled: false
+requires:
+  gpu: none
+resources_per_job: { cpu_cores: 2, ram_gb: 2 }
+# One video at a time per machine until measured (§8.6 "Cap ACT3", §27.1).
+max_parallel_default: 1
+# run: a 5 GB download (~10-30 min), the wait in the scanner's video queue, and the scan itself, which the scanner
+# stops at its own soft time limit (TASK_SOFT_TIME_LIMIT, 6900 s) with a partial answer (coverage.complete false).
+# 4 h leaves room for all three. ESTIMATE until measured (§24.2 "hours of video scanned per hour").
+timeouts: { stage_inputs: 1m, run: 4h, upload: 5m }
+retry: { max_attempts: 1 }
