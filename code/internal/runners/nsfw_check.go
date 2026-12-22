@@ -49,8 +49,9 @@ const (
 	NsfwMaxPictureBytes = 100 << 20
 )
 
-// DefaultNsfwScannerURLs: the scanner service's API port in docker-compose.prod.yml (8001) and in local runs (8000).
-var DefaultNsfwScannerURLs = []string{"http://127.0.0.1:8001", "http://127.0.0.1:8000"}
+// DefaultNsfwScannerURLs, tried in order: the HOST port docker-compose.prod.yml publishes ("7126:8001"), the API port
+// when the service runs outside Docker in prod (8001), and local runs (8000).
+var DefaultNsfwScannerURLs = []string{"http://127.0.0.1:7126", "http://127.0.0.1:8001", "http://127.0.0.1:8000"}
 
 // ProfileNsfwCheck: nothing worth saving mid-batch; stop at once.
 var ProfileNsfwCheck = CancelProfile{Name: "nsfw_check", Grace: 3 * time.Second}
@@ -256,6 +257,28 @@ func findNsfwScanner(ctx context.Context) (string, error) {
 	return "", jobs.Errf(jobs.KindInfra, "the NSFW scanner service is not answering on this server (%s)", strings.Join(problems, "; "))
 }
 
+// NsfwScannerTokenFile is where the scanner service's API_TOKEN is kept on a render server, like the local API's token
+// (~/.credentials/ai_processing_server_local.token): a file, because the OS service (launchd, systemd user unit,
+// scheduled task) does not carry the owner's shell variables. APS_NSFW_SCANNER_TOKEN, when set, wins.
+const NsfwScannerTokenFile = "~/.credentials/nsfw_scanner.token"
+
+// nsfwScannerToken is the bearer token for the local scanner: APS_NSFW_SCANNER_TOKEN, else NsfwScannerTokenFile.
+func nsfwScannerToken() (string, error) {
+	if t := strings.TrimSpace(os.Getenv("APS_NSFW_SCANNER_TOKEN")); t != "" {
+		return t, nil
+	}
+	p := NsfwScannerTokenFile
+	if home, err := os.UserHomeDir(); err == nil {
+		p = filepath.Join(home, strings.TrimPrefix(NsfwScannerTokenFile, "~/"))
+	}
+	b, err := os.ReadFile(p)
+	if t := strings.TrimSpace(string(b)); err == nil && t != "" {
+		return t, nil
+	}
+	return "", jobs.Errf(jobs.KindInfra,
+		"no NSFW scanner token on this server: put the scanner service's API_TOKEN in %s (or set APS_NSFW_SCANNER_TOKEN)", NsfwScannerTokenFile)
+}
+
 func (NsfwCheck) Check(ctx context.Context, job *jobs.Job, _ Env) error {
 	if _, err := NsfwBatchFromParams(job); err != nil {
 		return err
@@ -263,8 +286,8 @@ func (NsfwCheck) Check(ctx context.Context, job *jobs.Job, _ Env) error {
 	if n := len(job.Payload.Inputs); n != 0 {
 		return jobs.Errf(jobs.KindInvalidInput, "nsfw_check takes no inputs (the batch carries presigned URLs), got %d", n)
 	}
-	if strings.TrimSpace(os.Getenv("APS_NSFW_SCANNER_TOKEN")) == "" {
-		return jobs.Errf(jobs.KindInfra, "APS_NSFW_SCANNER_TOKEN is not set on this server (the scanner service's API_TOKEN)")
+	if _, err := nsfwScannerToken(); err != nil {
+		return err
 	}
 	_, err := findNsfwScanner(ctx)
 	return err
@@ -275,9 +298,9 @@ func (NsfwCheck) Run(ctx context.Context, job *jobs.Job, env Env, rep Reporter) 
 	if err != nil {
 		return nil, err
 	}
-	token := strings.TrimSpace(os.Getenv("APS_NSFW_SCANNER_TOKEN"))
-	if token == "" {
-		return nil, jobs.Errf(jobs.KindInfra, "APS_NSFW_SCANNER_TOKEN is not set on this server")
+	token, err := nsfwScannerToken()
+	if err != nil {
+		return nil, err
 	}
 	rep.Stage("prepare")
 	base, err := findNsfwScanner(ctx)

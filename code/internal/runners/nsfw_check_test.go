@@ -35,7 +35,7 @@ func nsfwBatch(items ...map[string]any) map[string]any {
 	}
 }
 
-// isolate keeps tests off any real scanner on this machine's ports 8000/8001.
+// isolate keeps tests off any real scanner on this machine's ports 7126/8000/8001.
 func isolateNsfw(t *testing.T, scannerURL string) {
 	t.Helper()
 	old := DefaultNsfwScannerURLs
@@ -93,10 +93,33 @@ func TestNsfwCheckNeedsTokenAndScanner(t *testing.T) {
 	if err := (NsfwCheck{}).Check(context.Background(), job, Env{}); kindOf(err) != jobs.KindInfra {
 		t.Fatalf("scanner down: want infra, got %v", err)
 	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("APS_NSFW_SCANNER_TOKEN", "")
 	if err := (NsfwCheck{}).Check(context.Background(), job, Env{}); kindOf(err) != jobs.KindInfra ||
-		!strings.Contains(err.Error(), "APS_NSFW_SCANNER_TOKEN") {
-		t.Fatalf("no token: want infra naming the variable, got %v", err)
+		!strings.Contains(err.Error(), "nsfw_scanner.token") {
+		t.Fatalf("no token: want infra naming the token file, got %v", err)
+	}
+}
+
+func TestNsfwScannerTokenFromFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APS_NSFW_SCANNER_TOKEN", "")
+	if err := os.MkdirAll(filepath.Join(home, ".credentials"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".credentials", "nsfw_scanner.token"), []byte(" from-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := nsfwScannerToken(); err != nil || tok != "from-file" {
+		t.Fatalf("token file: got %q, %v", tok, err)
+	}
+	t.Setenv("APS_NSFW_SCANNER_TOKEN", "from-env")
+	if tok, _ := nsfwScannerToken(); tok != "from-env" {
+		t.Fatalf("the variable wins over the file: got %q", tok)
 	}
 }
 

@@ -41,7 +41,7 @@ servers:
     site: bryan_office
     local_mode: share
     # act3.nsfw_check: NSFW picture scans through the local jfksocial-nsfw-detect service (2026-12-22, issue #1290;
-    # image_nsfw_scanner.mdx §10.2 "BPC first"). Needs APS_NSFW_SCANNER_TOKEN set on this machine.
+    # image_nsfw_scanner.mdx §10.2 "BPC first"). Needs the scanner's API_TOKEN in ~/.credentials/nsfw_scanner.token on this machine.
     services_on: [act3.avif_backfill, act3.nsfw_check]          # AVIF back-fill, CPU only (2026-11-22)
   # Bryan's Mac Tower is his DEVELOPMENT machine, not a render server (Bryan, 2026-10-28; 2026-11-06). Detected hardware:
   # Mac Pro (2023), Apple M2 Ultra 24-core CPU (16P + 8E), 60-core GPU, 192 GB, ComputerName "Bryan's Mac Pro 2024".
