@@ -536,7 +536,7 @@ Requirements derived from it (each answered later and tested in §21):
  │   admission (§11), promoter (§14.4)                │   │        │ launches, detached                       │
  └────────────────────────────────────────────────────┘   │ task hosts, one per running job, from a frozen    │
                                                           │   code snapshot (§9.2, §9.3): runners, ComfyUI,   │
-                                                          │   Blender, ffmpeg (parent spec §8)                │
+                                                          │   ffmpeg (parent spec §8)                         │
                                                           └───────────────────────────────────────────────────┘
    outputs go straight from the task host to S3 / IPFS through presigned URLs, never through the broker
 ```
@@ -637,7 +637,7 @@ start, or both. Two separate things break:
    with it, restarting the binary kills the task. If the broker connection that holds the job's claim closes, the
    broker hands the job to someone else and it runs twice.
 2. **The task's code changes under it.** `git pull` rewrites scripts, Python modules, TypeScript files, ComfyUI graph
-   templates and Blender scripts on disk. A task that loads a file later in its run (a lazy import, the next stage's
+   templates on disk. A task that loads a file later in its run (a lazy import, the next stage's
    script) gets the new version halfway through, or crashes.
 
 The design answers both with three layers that are upgraded on different clocks:
@@ -653,7 +653,7 @@ The design answers both with three layers that are upgraded on different clocks:
 When a job starts, the controller runs it from a **snapshot**, never from the working tree:
 
 * A snapshot is a read-only copy of everything a task loads from this repo: the runner scripts (Python, TypeScript,
-  shell), `data/services/` and the catalogs a runner reads, ComfyUI graph templates, Blender scripts, and a copy of
+  shell), `data/services/` and the catalogs a runner reads, ComfyUI graph templates, and a copy of
   the `ai_processing_server` binary itself (used as the task host shim, §9.3).
 * Snapshots are keyed by commit: `data/git_ignore/snapshots/<git_sha>[-<dirty_hash>]/`. The first job after a pull
   builds it (a copy of a few megabytes plus the binary); every later job on the same commit reuses it.
@@ -662,7 +662,7 @@ When a job starts, the controller runs it from a **snapshot**, never from the wo
   the snapshot as their only path into this repo, so a lazy import still finds the old code.
 * The job records its snapshot id in `job_state` and in its `succeeded` or `failed` event (`code_version`), so we always
   know which code produced an output.
-* Not snapshotted: engines and models (ComfyUI installs, Blender, model weights, CUDA). They are installed outside the
+* Not snapshotted: engines and models (ComfyUI installs, model weights, CUDA). They are installed outside the
   repo and changed only by a drain (§9.6).
 * A snapshot is deleted when no running or recent job uses it and it is not among the last 5 (`continuity.keep_snapshots`).
 
@@ -674,7 +674,7 @@ Each running job lives in its own **task host**: a small shim process that owns 
   **detached**: its own session and process group on macOS and Linux (`setsid`), and on Windows a new process group
   with `DETACHED_PROCESS`, outside any job object that kills children on close. When the controller exits or is
   killed, the task host and its children keep running. This is the same pattern containerd uses with its shims.
-* The task host launches the runner (Python, TypeScript on Node, Blender, ComfyUI client, ffmpeg) from the snapshot,
+* The task host launches the runner (Python, TypeScript on Node, ComfyUI client, ffmpeg) from the snapshot,
   writes progress and stage changes to an append-only `events.jsonl`, the result to `result.json`, and its exit code
   to `exit.json`, all in `data/git_ignore/runs/<job_id>/`. It heartbeats `heartbeat.json` every 5 s.
 * The task host itself does **not** need the network in the default mode; the controller turns its files into broker
@@ -737,7 +737,7 @@ callers never notice, and gateway callers retry the few seconds of HTTPS downtim
 
 * **Broker upgrades.** `nats-server` is upgraded rarely, on purpose. A hub cluster upgrades one node at a time; a
   worker's leaf node restarts in about a second and its claims survive (the ack subject lives on the hub).
-* **Engine and model upgrades** (ComfyUI, Blender, CUDA, model weights). Those use a **drain**: the machine stops taking
+* **Engine and model upgrades** (ComfyUI, CUDA, model weights). Those use a **drain**: the machine stops taking
   new jobs for the service, waits for running ones to finish, upgrades, and resumes (parent spec `drain`).
 * **A machine reboot or power loss** kills task hosts; their jobs are redelivered after the ack wait and re-run.
 * **A bug in the task host shim itself** is fixed by the next job's snapshot; running jobs keep the old shim.
@@ -821,7 +821,7 @@ down or restarts, the machine loses power, a pull lands mid-job, a job is delive
 
 | Caller id | Who | Submits | Typical work |
 | --- | --- | --- | --- |
-| `act3` | ACT3 appsrv and job_runner during migration | through NATS (`nats.js` client) or the HTTPS gateway | shot video, image, upscale, merges, Blender, TTS |
+| `act3` | ACT3 appsrv and job_runner during migration | through NATS (`nats.js` client) or the HTTPS gateway | shot video, image, upscale, merges, TTS |
 | `wtc` | We The Citizens Go backend | through NATS (`nats.go`, already a dependency of AI_Coding) | transcription, AI descriptions, OCR, transcodes, moderation assists |
 | `local` | the owner of one machine, through the local API (parent spec §13) or CLI | into that machine's own local queue | the owner's batches: marketing videos, voice memo transcription, tests |
 | (future) | another product or a partner | the HTTPS gateway only, until trusted | anything the owner allows |
@@ -870,7 +870,6 @@ resource class.
 | `ocr` | `wtc.ocr` | cpu |
 | `transcode` | `act3.transcode`, `wtc.transcode` | cpu (hardware encoder optional) |
 | `assemble` | `act3.video_merge` | cpu |
-| `render_3d` | `act3.blender_render` | gpu |
 | `llm` | (none yet; reserved for local LLM inference) | gpu_or_unified |
 | ~~`vendor_api`~~ | retired 2026-10-27 (§24 Q5): hosted AI (Veo, Runway, Kling, FLUX API) stays in ACT3 job_runner and appsrv; refused at submit | — |
 | `system` | `sys.self_test` | any |
@@ -930,7 +929,7 @@ facts as the parent spec's heartbeat (§14.3 there):
   },
   "offers": [
     { "service": "act3.video_gen_open_source", "parallel": 1, "free": 0, "resident_models": ["wan2.2-a14b-fp8"], "reason": "ok" },
-    { "service": "act3.blender_render", "parallel": 0, "free": 0, "reason": "off in this_server.yaml" }
+    { "service": "act3.transcode", "parallel": 0, "free": 0, "reason": "off in this_server.yaml" }
   ],
   "speed": { "act3.video_gen_open_source": { "wan2.2-a14b-fp8": { "sec_per_output_sec_720p": 41 } } },
   "updated_at": "2026-10-27T17:02:15Z"
@@ -1301,7 +1300,7 @@ through the gateway, a bridge, or a promotion.
   `dweb.link` are retired and never allowed). Never `127.0.0.1`, private ranges or link-local addresses; DNS is re-checked after resolution
   to stop rebinding.
 * Sizes are checked against the envelope's declared `bytes` and the service's maximum before download completes.
-* Media is probed with `ffprobe` and decoders only; inputs are never executed. Scripts that run (Python, Blender,
+* Media is probed with `ffprobe` and decoders only; inputs are never executed. Scripts that run (Python,
   ComfyUI graphs) are the ones checked into this repo or whitelisted graph templates; a caller's ComfyUI graph is
   accepted only for callers with `allow_custom_graphs: true` and only node types on the allow-list.
 * Processes launch with argument arrays, never a shell string (parent §8.4 `procs.Run`).
@@ -1331,7 +1330,7 @@ header, and are retried with backoff for 24 h. Callers must reject a timestamp m
 
 ### 16.1 Long jobs on a work queue
 
-A Wan 2.2 render can run 20 to 30 minutes; a Blender scene longer. The ack wait is 5 minutes (`continuity.ack_wait`)
+A Wan 2.2 render can run 20 to 30 minutes. The ack wait is 5 minutes (`continuity.ack_wait`)
 and the controller (or the task host, in self-claim mode) extends it with `InProgress` every 20 s while the job runs.
 The ack wait is long enough to cover a controller restart (§9.4) and short enough that a dead machine's job moves on
 within minutes: if the worker dies or loses its link for longer than the ack wait, the broker redelivers the job to
@@ -1424,7 +1423,7 @@ callers:
   act3:
     enabled: true
     share: 70
-    accept: [video_gen, image_gen, upscale, assemble, transcode, render_3d, audio_gen, system]
+    accept: [video_gen, image_gen, upscale, assemble, transcode, audio_gen, system]
     deny: []
   wtc:
     enabled: true

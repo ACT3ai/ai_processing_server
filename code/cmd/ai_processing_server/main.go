@@ -286,17 +286,12 @@ func detect(p paths, ts *config.ThisServer) hardware.Facts {
 	return hardware.Detect(ctx, hardware.Options{WorkDir: work, EnginePaths: overrides, RunOptIn: runOptIn(ts)})
 }
 
-// runOptIn: the opt-in engines this server may execute while detecting. Blender runs (`blender --version`) only when
-// this_server.yaml enables act3.blender_render; every other server finds it by path and never starts it
-// (Bryan, 2026-11-19: render servers such as the Mac Studio must not launch Blender).
+// runOptIn: the opt-in engines this server may execute while detecting; the others are found by path and never started.
 func runOptIn(ts *config.ThisServer) map[string]bool {
 	if ts == nil {
 		return nil
 	}
 	m := map[string]bool{}
-	if s := ts.Service("act3.blender_render"); s != nil && s.Enabled {
-		m["blender"] = true
-	}
 	// the AI Video Layers render tasks print their version only on a server that runs act3.layers_render (BMS)
 	if s := ts.Service("act3.layers_render"); s != nil && s.Enabled {
 		m["act3_motion_video"], m["act3_motion_audio"], m["act3_motion_join"], m["act3_motion_verify"] = true, true, true, true

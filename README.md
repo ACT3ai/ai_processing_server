@@ -2,7 +2,7 @@
 
 The worker program for ACT3's GPU and CPU machines. It is one Go binary that runs on every processing server and
 render-queue server. It does the heavy work behind the [ACT3 AI filmmaking](https://act3ai.com) web app and
-We The Citizens: image and video generation, upscaling, Blender renders, transcodes, video merges, TTS,
+We The Citizens: image and video generation, upscaling, transcodes, video merges, TTS,
 transcription, OCR and AI descriptions.
 
 **Status (2026-10-27): v0.2.0.** `just build` (it also installs the nats-server broker) and `just run` work. The
@@ -32,7 +32,7 @@ fail. Details: [pm/task_authoring.mdx §8.1](pm/task_authoring.mdx).
 On every machine it runs on, the server:
 
 1. **Knows its own hardware.** It detects the CPU cores, RAM, disks, GPUs (model, count, VRAM, CUDA or Metal) and the
-   installed engines (ffmpeg, Blender, ComfyUI, Python, Whisper, and so on).
+   installed engines (ffmpeg, ComfyUI, Python, Whisper, and so on).
 2. **Turns that into offers.** For each service the machine's owner allows, it works out whether this machine can run
    it, on which GPU, and how many at once. Each offer carries a reason ("needs 24 GB VRAM; best GPU has 16").
 3. **Leases jobs** from the platforms (ACT3 and We The Citizens) over outbound HTTPS. It only takes as many as it can
@@ -51,7 +51,7 @@ On every machine it runs on, the server:
  │  hardware   detect CPU, RAM, GPUs, VRAM, disks, engines  │
  │  capability allowed services × hardware → offers         │
  │  scheduler  slots, local queue, priorities, leases       │
- │  runners    comfy, ffmpeg, blender, python, whisper, ... │
+ │  runners    comfy, ffmpeg, python, whisper, ...          │
  │  local API  127.0.0.1:9440                               │
  └──────────────────────────────────────────────────────────┘
 ```
@@ -116,7 +116,6 @@ Rules:
 | `act3.image_gen_open_source` (FLUX, SDXL) | comfy | GPU 12 GB+ |
 | `act3.upscale_open_source` (SeedVR2, FlashVSR) | python | NVIDIA 24 GB+ |
 | `act3.video_merge`, `act3.transcode` | ffmpeg | CPU (NVENC / VideoToolbox optional) |
-| `act3.blender_render` | blender | GPU preferred |
 | `act3.audio_gen_open_source` (open-source voice, SFX, voice training; category `audio_gen`) | oss_audio | NVIDIA or Apple GPU; B5090, BMS, BPC opt in; never BMTR / Nepal. Calls the resident worker act3-oss-audio on 127.0.0.1:5310 |
 | `act3.layers_render` (AI Video Layers) | layers_render | CPU; BMS only (act3-motion-video + act3-motion-audio, Node, Chromium) |
 | `wtc.transcription` | whisper | Apple or NVIDIA, CPU fallback |
@@ -126,7 +125,7 @@ Rules:
 | `sys.render_test` | render | any CPU. Mandelbrot frames to PNG, then H.264 MP4 when ffmpeg is present |
 
 **Built in v0.1.0:** `sys.*`, `act3.transcode`, `act3.video_merge`, `wtc.transcode`. The others are in the catalog
-and get offers with reasons, but their runners (`comfy`, `blender`, `whisper`, `python`) come in phases 4 and 5.
+and get offers with reasons, but their runners (`comfy`, `whisper`, `python`) come in phases 4 and 5.
 
 Each service is defined by one catalog file in `data/services/` (requirements, resources per job, timeouts, retry
 policy, params schema). Adding a service means adding one runner package and one catalog file.
@@ -181,7 +180,7 @@ Values marked `guess` must be replaced by running hardware detection on each mac
 
 ## Build and run
 
-Each machine builds its own binary. Nothing else should be needed: a missing `nvidia-smi`, Blender or ComfyUI only
+Each machine builds its own binary. Nothing else should be needed: a missing `nvidia-smi` or ComfyUI only
 turns services off, with reasons. It never breaks the build.
 
 | Command | Does |

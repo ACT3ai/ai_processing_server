@@ -78,7 +78,6 @@ server:
       python: "3.12"
       node: "26.x"
       ffmpeg: "9.x (with NVENC)"
-      blender: "4.x"
       pytorch: true                      # CUDA build
       comfyui: true
       ollama: true
@@ -96,7 +95,6 @@ server:
       transcode_h264_hevc: true          # NVENC
       transcode_av1: true                # NVENC AV1 hardware
       transcode_prores: partial          # CPU only (prores_ks)
-      blender_render: true               # Cycles OptiX
       image_generation_local: true       # FLUX, SDXL via ComfyUI
       video_generation_local: true       # Wan 2.1, Hunyuan
       llm_inference_local: partial       # 32 GB VRAM: up to ~30B models fully on GPU

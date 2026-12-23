@@ -123,7 +123,7 @@ restart of our code. Why NATS, and the 14 alternatives, are in task_queue.mdx §
 | 2 | Image generation (FLUX, SDXL via ComfyUI) | `image_gen` | `act3.image_gen_open_source`, `act3.comfy_on_prem` | 10 s to 2 min | catalog for `act3.comfy_on_prem` exists |
 | 3 | GenAI video: Wan 2.1, Wan 2.2, LTX, Hunyuan, later others | `video_gen` | `act3.video_gen_open_source` | 5 to 30+ min | **Wan 2.2 built 2026-10-27:** runner `oss_video`, model `wan2.2-a14b` (t2v, i2v), in a task host; off by default. LTX, Kandinsky, Hunyuan: not yet |
 | 4 | Transcription (Whisper) | `transcription` | `wtc.transcription` (ACT3 may add `act3.transcription`) | seconds to minutes | catalog exists |
-| later | merges, transcodes, Blender renders, TTS, OCR, descriptions | various | see task_queue.mdx §11.1 | | |
+| later | merges, transcodes, TTS, OCR, descriptions | various | see task_queue.mdx §11.1 | | |
 
 A new model inside an existing type (Wan 2.3, a new upscaler) is a new `model` value and, if it needs one, a new
 graph or script in the runner. It is not a new task type and needs no queue change.
@@ -138,9 +138,9 @@ the gate (§8); **should** rules are checked in review.
 * **R1. Run only from the snapshot. (must)** The task host starts the runner from
   `data/git_ignore/snapshots/<git_sha>/` and passes it its paths. Runner code never builds a path into the working
   tree (`~/BGit/act3/ai_processing_server/...`, `../data/...`, `__file__/../..` that escapes the snapshot). Everything
-  it reads from this repo (scripts, graph templates, Blender scripts, catalogs, schemas) it reads through the
+  it reads from this repo (scripts, graph templates, catalogs, schemas) it reads through the
   snapshot path it was given. A `git pull` mid-run then cannot change what the task sees.
-* **R2. Task code lives in this repo. (must)** Runner scripts, ComfyUI graph templates and Blender scripts that a task
+* **R2. Task code lives in this repo. (must)** Runner scripts and ComfyUI graph templates that a task
   runs are checked in here (under `code/` for Go, under the runner script directories the build plan names), so they
   are snapshotted. Code that lives only in an ACT3 repo and is fetched at run time would bypass the snapshot. ACT3
   contributes task code to this repo by pull request (§7).
@@ -151,7 +151,7 @@ the gate (§8); **should** rules are checked in review.
 * **R4. No state in the controller. (must)** A task never relies on anything held in the `ai_processing_server`
   process. Its truth is its run directory: progress to `events.jsonl`, result to `result.json`, exit code to
   `exit.json`. The controller can die and come back at any moment; the task does not notice.
-* **R5. Engines and models are not code. (must)** ComfyUI, Blender, CUDA, Python environments and model weights are
+* **R5. Engines and models are not code. (must)** ComfyUI, CUDA, Python environments and model weights are
   installed outside the repo and upgraded only with a drain (task_queue.mdx §9.6). A task never upgrades, downloads
   into, or pip-installs into a shared engine while it runs.
 
