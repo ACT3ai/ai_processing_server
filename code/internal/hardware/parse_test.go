@@ -31,7 +31,7 @@ func TestVersions(t *testing.T) {
 	if v := ParseVersion("ffmpeg version 9.0.2 Copyright (c) 2000-2026"); v != "9.0.2" {
 		t.Fatalf("got %q", v)
 	}
-	if v := ParseVersion("Blender 3.6.2\n\tbuild date: x"); v != "3.6.2" {
+	if v := ParseVersion("Engine 3.6.2\n\tbuild date: x"); v != "3.6.2" {
 		t.Fatalf("got %q", v)
 	}
 	cases := []struct {

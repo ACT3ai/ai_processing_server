@@ -127,7 +127,7 @@ Target picture:
  │  hardware ── detect CPU, RAM, GPUs, VRAM, disks, engines           │
  │  capability ── services allowed × hardware → offers                │
  │  scheduler ── slots, local queue, priority merge, leases           │
- │  runners ── comfy, ffmpeg, blender, whisper, tts, upscale, ...     │
+ │  runners ── comfy, ffmpeg, whisper, tts, upscale, ...              │
  │  report ── progress, logs, outputs, telemetry                      │
  │  local API ── 127.0.0.1:9440 (§13)                                 │
  └────────────────────────────────────────────────────────────────────┘
@@ -332,7 +332,6 @@ hardware:                       # snapshot at creation. You may LOWER numbers to
       encoders: [nvenc_h264, nvenc_hevc, nvenc_av1]
   engines:                      # found on PATH or at configured paths, with version
     ffmpeg:  { path: "C:/tools/ffmpeg/bin/ffmpeg.exe", version: "7.1" }
-    blender: { path: "C:/Program Files/Blender Foundation/Blender 4.5/blender.exe", version: "4.5.3" }
     comfyui: { url: "http://127.0.0.1:8188", version: "0.3.60" }
     python:  { path: "C:/Python312/python.exe", version: "3.12.7" }
     docker:  null               # not found
@@ -358,7 +357,7 @@ services:                       # the owner's allow-list. A platform can never t
   - id: act3.video_merge
     enabled: true
     max_parallel: 2
-  - id: act3.blender_render
+  - id: act3.transcode
     enabled: false              # proposed by init; the owner turned it off
   - id: wtc.transcription
     enabled: true
@@ -509,15 +508,17 @@ CPU-only service from running.
 
 ### 7.2 Engines catalog
 
-Engines are listed in `data/services/_engines.yaml`: ffmpeg, ffprobe, blender, ComfyUI, python with named packages,
+Engines are listed in `data/services/_engines.yaml`: ffmpeg, ffprobe, ComfyUI, python with named packages,
 whisper.cpp, docker, OpenClaw gateway, Kokoro. Each entry says how to find it (PATH names, common install paths per OS,
 an override key in `this_server.yaml` under `engines:`) and how to read its version. A service declares which engines,
 at what minimum version, it needs (§8.2).
 
-Blender is an opt-in engine (Bryan, 2026-11-19). Detection never launches Blender, not even `blender --version`,
-unless this server's `this_server.yaml` enables `act3.blender_render`; otherwise Blender is found by path only and its
-version reads `unknown`. Render servers that do not render Blender (the Mac Studio among them) must never install,
-start or use it. When Blender detection is not opted in, `hardware.Options.RunOptIn` is empty — implemented in:
+Blender is not an engine (Bryan, 2026-12-22: we do not use Blender). It is never looked for, never started and never
+installed on a render server, and no service needs it. An old `this_server.yaml` that still lists `act3.blender_render`
+gets a warning and the line is ignored.
+
+An opt-in engine (the AI Video Layers binaries) is found by path only, version `unknown`, unless this server enables the
+service that needs it — implemented in:
 `~/BGit/act3/ai_processing_server/code/internal/hardware/detect.go` (`engineProbe.optIn`, `detectEngines`) and
 `~/BGit/act3/ai_processing_server/code/cmd/ai_processing_server/main.go` (`runOptIn`).
 
@@ -529,7 +530,7 @@ on which devices, how many at once.
 ```
 offer(service) =
   if not service enabled in this_server.yaml        → none, reason "off in this_server.yaml"
-  if any required engine missing or too old          → none, reason "needs blender >= 4.2, found none"
+  if any required engine missing or too old          → none, reason "needs ffmpeg >= 6.0, found none"
   if the service needs a GPU:
       candidate GPUs = gpus allowed by services[].gpus whose
                        vram_gb - vram_headroom_gb >= service.min_vram_gb
@@ -542,7 +543,7 @@ offer(service) =
 ```
 
 Offers carry their reason either way and are sent in every full heartbeat, so the platform's dispatcher and the admin
-Server page can answer "why does B5090 not offer Blender?" without reading a log.
+Server page can answer "why does B5090 not offer upscaling?" without reading a log.
 
 ### 7.4 Detected versus declared
 
@@ -576,7 +577,6 @@ Server page can answer "why does B5090 not offer Blender?" without reading a log
 | `act3.upscale_open_source` | ACT3 | `python` | NVIDIA 24 GB+ | SeedVR2, FlashVSR |
 | `act3.video_merge` | ACT3 | `ffmpeg` | CPU, NVENC or VideoToolbox optional | scene and episode flash merges |
 | `act3.transcode` | ACT3 | `ffmpeg` | CPU | export formats, social exports |
-| `act3.blender_render` | ACT3 | `blender` | GPU preferred | shot video, set renders |
 | `act3.audio_gen_open_source` | ACT3 | `oss_audio` | NVIDIA or Apple GPU (`gpu: required`); B5090, BMS, BPC opt in, off on BMTR / Nepal | open-source Gen AI audio: voice, SFX, voice training, through the resident worker act3-oss-audio (§8.1.4) |
 | `wtc.transcription` | WTC | `whisper` | Apple or NVIDIA, CPU fallback | video and audio to text (same runner as `act3.transcription`) |
 | `act3.transcription` | ACT3 | `whisper` | CPU, CUDA optional; BMS + BPC opt in, off on B5090 / BMTR / Nepal | dialogue clip → words with timestamps for script-line alignment (§8.1.1) |
@@ -787,7 +787,7 @@ package runners
 
 // Runner does one kind of work. One implementation per runner name in the service catalog.
 type Runner interface {
-	// Name is the catalog's runner field: "ffmpeg", "comfy", "blender", "python", "whisper", "selftest".
+	// Name is the catalog's runner field: "ffmpeg", "comfy", "python", "whisper", "selftest".
 	Name() string
 
 	// Check validates params and the local environment for this job without doing work.
@@ -1172,7 +1172,7 @@ ACT3 is not told what WTC jobs contain, and the reverse; it is told only that sl
 ```json
 {
   "service_weights": { "act3.video_gen_open_source": 40, "act3.video_merge": -10 },
-  "paused_services": ["act3.blender_render"],
+  "paused_services": ["act3.transcode"],
   "drain": false,
   "refresh_hardware": false,
   "message": "Weights set by bryan@ 2026-10-27 09:20"
@@ -1197,7 +1197,7 @@ code/
     ├── jobs/         # Job, envelope parsing, state machine, ErrorKind, journal
     ├── scheduler/    # slots, admission, local ordering (§10.3), platform sharing (§10.5), leasing loop
     ├── broker/       # Source interface; httplease/ (phase 1); temporal/ (optional)
-    ├── runners/      # Runner interface; ffmpeg/, comfy/, blender/, python/, whisper/, selftest/
+    ├── runners/      # Runner interface; ffmpeg/, comfy/, python/, whisper/, selftest/
     ├── procs/        # process-group execution, kill trees, output capture
     ├── models/       # model catalog and cache
     ├── storage/      # input download, output upload, checksums, multipart
@@ -1328,7 +1328,7 @@ of its own.
 * The server runs as a normal user, never root or Administrator.
 * Runner processes inherit a cleaned environment: only `PATH`, `HOME`, locale, the GPU pin, and variables the service
   catalog lists. Platform tokens are not passed to child processes.
-* Input files are never executed. Python and Blender scripts run are the ones checked into this repo or installed
+* Input files are never executed. Python scripts run are the ones checked into this repo or installed
   engines, never scripts from a job's params.
 
 ## 17. The justfile
@@ -1351,7 +1351,7 @@ of its own.
 
 The justfile works on Windows: it sets `windows-shell := ["powershell.exe", "-NoLogo", "-Command"]` and uses the
 `.exe` binary name there. `just build` then `just run` must work on a clean checkout with Go installed and nothing else;
-a missing `nvidia-smi`, Blender or ComfyUI only turns services off with reasons, it never fails the build.
+a missing `nvidia-smi` or ComfyUI only turns services off with reasons, it never fails the build.
 
 ## 18. Logging and observability
 
@@ -1384,7 +1384,7 @@ a missing `nvidia-smi`, Blender or ComfyUI only turns services off with reasons,
 4. `just run`, then `just status`. Check the server shows on the ACT3 Render Queue server strip.
 5. `just build` already ran `just install-service` (macOS), so it starts at login and restarts after a crash.
 
-Engine setup (ComfyUI, Blender, Python environments, model downloads) is documented per engine in
+Engine setup (ComfyUI, Python environments, model downloads) is documented per engine in
 `pm/docs/engines/{engine}.md` (to write). The server detects and reports what is missing; it never fails silently.
 
 ### 19.2 Service managers

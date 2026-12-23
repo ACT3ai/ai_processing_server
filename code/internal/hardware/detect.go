@@ -30,8 +30,8 @@ type Options struct {
 	// EnginePaths overrides where to look for an engine (this_server.yaml `engines:`), name → path or URL.
 	EnginePaths map[string]string
 	// RunOptIn names the opt-in engines (engineProbe.optIn) this server may EXECUTE to read their version: an
-	// opt-in engine is otherwise found by path only and never started. Blender is opt-in (Bryan, 2026-11-19): a
-	// server that does not run act3.blender_render must never launch Blender, not even `blender --version`.
+	// opt-in engine is otherwise found by path only and never started. Blender is not an engine
+	// here at all (Bryan, 2026-12-22): it is never looked for and never launched.
 	RunOptIn map[string]bool
 }
 
@@ -105,10 +105,6 @@ type engineProbe struct {
 var engineProbes = []engineProbe{
 	{name: "ffmpeg", binaries: []string{"ffmpeg"}, args: []string{"-version"}},
 	{name: "ffprobe", binaries: []string{"ffprobe"}, args: []string{"-version"}},
-	{name: "blender", binaries: []string{"blender"}, args: []string{"--version"}, optIn: true, extra: map[string][]string{
-		"darwin":  {"/Applications/Blender.app/Contents/MacOS/Blender"},
-		"windows": {`C:\Program Files\Blender Foundation\Blender 4.5\blender.exe`, `C:\Program Files\Blender Foundation\Blender 4.2\blender.exe`},
-	}},
 	{name: "python", binaries: []string{"python3", "python"}, args: []string{"--version"}},
 	{name: "docker", binaries: []string{"docker"}, args: []string{"--version"}},
 	// openai-whisper's CLI (act3.transcription / wtc.transcription, runners/whisper.go); pip --user installs land in

@@ -28,9 +28,6 @@ categories:
   assemble:
     resource_class: cpu
     services: [act3.video_merge]
-  render_3d:
-    resource_class: gpu
-    services: [act3.blender_render]
   llm:
     resource_class: gpu_or_unified
     services: [act3.llm_batch]

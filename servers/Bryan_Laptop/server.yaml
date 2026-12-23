@@ -72,7 +72,6 @@ server:
       python: "3.15.2"
       node: "26.12.1"
       ffmpeg: "9.0.2"
-      blender: "3.6.2"
       davinci_resolve: true
       final_cut_pro: true
       ipfs: true
@@ -90,7 +89,6 @@ server:
       cloud_api_jobs: true               # Veo, Runway, FLUX API: network + CPU only
       transcode_h264_hevc_prores: true
       transcode_av1: true
-      blender_render: true               # Cycles Metal, Blender 3.6 is old
       image_generation_local: partial    # needs PyTorch/MLX + models
       video_generation_local: partial    # no CUDA; most open video models are CUDA-first
       llm_inference_local: partial       # 128 GB fits 70B quantized; no runtime installed
